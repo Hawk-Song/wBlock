@@ -125,7 +125,7 @@ struct wBlockApp: App {
                     handleIncomingURL(url)
                 }
                 .handlesExternalEvents(
-                    preferring: Set(["open", "site-overrides", "downloads", "download-video", "subscribe", "abp:", "ubo:"]),
+                    preferring: Set(["open", "site-overrides", "downloads", "download-video", "saved-pages", "subscribe", "abp:", "ubo:"]),
                     allowing: Set(["*"])
                 )
                 .alert("Restart Onboarding?", isPresented: $showingRestartConfirmation) {
@@ -141,7 +141,7 @@ struct wBlockApp: App {
                 #endif
         }
         #if os(macOS)
-        .handlesExternalEvents(matching: Set(["open", "site-overrides", "downloads", "download-video", "subscribe", "abp:", "ubo:"]))
+        .handlesExternalEvents(matching: Set(["open", "site-overrides", "downloads", "download-video", "saved-pages", "subscribe", "abp:", "ubo:"]))
         #endif
         // The macOS and iPadOS menu bars, and hardware-keyboard shortcuts.
         .commands {
@@ -264,7 +264,11 @@ struct wBlockApp: App {
         let savedPageLink = SavedPageLink.parse(url)
         if savedPageLink.matched {
             SavedPageManager.shared.reloadFromDisk()
-            NotificationCenter.default.post(name: .wBlockOpenSavedPagesRequest, object: savedPageLink.pageID)
+            let request = SavedPageNavigationRequest(
+                pageID: savedPageLink.pageID,
+                exportIntent: savedPageLink.exportIntent
+            )
+            NotificationCenter.default.post(name: .wBlockOpenSavedPagesRequest, object: request)
             return
         }
         if url.host == "site-overrides" {

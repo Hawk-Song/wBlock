@@ -999,11 +999,17 @@ public enum WebExtensionRequestHandler {
         } else if destination == "downloads" {
             components.host = VideoDownloadLink.downloadsTabHost
         } else if destination == "saved-pages" {
-            components.host = SavedPageLink.savedPagesHost
-            if let pageId = (message["pageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !pageId.isEmpty {
-                components.queryItems = [URLQueryItem(name: "id", value: pageId)]
-            }
+            let pageID = (message["pageId"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .flatMap(UUID.init(uuidString:))
+            let exportIntent = (message["exportFormat"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+                .flatMap(PageExportIntent.init(rawValue:))
+            let targetURL = SavedPageLink.appURL(pageID: pageID, exportIntent: exportIntent)
+            let opened = NSWorkspace.shared.open(targetURL)
+            reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+            return
         } else {
             components.host = "open"
         }
@@ -2641,6 +2647,7 @@ public enum WebExtensionRequestHandler {
         let totalBytes = (message["totalBytes"] as? NSNumber)?.int64Value ?? 0
         let resourceCount = (message["resourceCount"] as? NSNumber)?.intValue ?? 0
         let selectionOnly = (message["selectionOnly"] as? Bool) ?? false
+        let viewportWidth = (message["viewportWidth"] as? NSNumber)?.intValue
         let savedAt: Date = {
             if let rawDate = message["savedAt"] as? String {
                 let isoFrac = ISO8601DateFormatter()
@@ -2666,6 +2673,7 @@ public enum WebExtensionRequestHandler {
                 expectedTotalBytes: totalBytes,
                 resourceCount: resourceCount,
                 selectionOnly: selectionOnly,
+                viewportWidth: viewportWidth,
                 savedAt: savedAt
             )
             reply(context, ["ok": true, "uploadId": uploadID])
@@ -2694,9 +2702,13 @@ public enum WebExtensionRequestHandler {
             reply(context, ["ok": false, "error": "Missing saved page upload ID."])
             return
         }
+        let exportIntent = (message["exportFormat"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .flatMap(PageExportIntent.init(rawValue:))
         do {
             let item = try SavedPageStorage.finishUpload(uploadID: uploadID)
-            let appURL = SavedPageLink.appURL(pageID: item.id)
+            let appURL = SavedPageLink.appURL(pageID: item.id, exportIntent: exportIntent)
             reply(context, [
                 "ok": true,
                 "pageId": item.id.uuidString,

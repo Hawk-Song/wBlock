@@ -591,19 +591,24 @@ async function openDownloadsFromPopup() {
     await openWBlockApp('downloads');
 }
 
-async function openSavedPagesFromPopup(pageId = '') {
+async function openSavedPagesFromPopup(pageId = '', exportFormat = '') {
+    const normalizedExport = exportFormat === 'pdf' || exportFormat === 'image' ? exportFormat : '';
     if (await isMacPlatform()) {
         const response = await sendNativeMessage({
             action: 'openApp',
             destination: 'saved-pages',
             ...(pageId ? { pageId } : {}),
+            ...(normalizedExport ? { exportFormat: normalizedExport } : {}),
         }).catch(() => null);
         if (response && response.ok === true) {
             window.close();
             return;
         }
     }
-    await openWBlockApp('saved-pages', pageId ? { id: pageId } : {});
+    const query = {};
+    if (pageId) query.id = pageId;
+    if (normalizedExport) query.export = normalizedExport;
+    await openWBlockApp('saved-pages', query);
 }
 
 async function enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFolderId) {
@@ -1446,26 +1451,39 @@ function updateSingleFileControls({ supported = true } = {}) {
     syncSingleFileOptionInputs();
     const savePageBtn = document.getElementById('singlefile-save-page');
     const saveSelectionBtn = document.getElementById('singlefile-save-selection');
+    const savePdfBtn = document.getElementById('singlefile-save-pdf');
+    const saveImageBtn = document.getElementById('singlefile-save-image');
     const disabled = !supported || singleFileSaving;
     if (savePageBtn) savePageBtn.disabled = disabled;
     if (saveSelectionBtn) saveSelectionBtn.disabled = disabled;
+    if (savePdfBtn) savePdfBtn.disabled = disabled;
+    if (saveImageBtn) saveImageBtn.disabled = disabled;
 }
 
-async function runSingleFileSaveFromPopup(mode) {
+async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
     if (!hasTabId(tab) || singleFileSaving) return;
+    const normalizedExport = exportFormat === 'pdf' || exportFormat === 'image' ? exportFormat : 'html';
+    const isNativeExport = normalizedExport === 'pdf' || normalizedExport === 'image';
     singleFileSaving = true;
     updateSingleFileControls({ supported: true });
     setError('');
     setSingleFileStatus(
-        mode === 'selection'
-            ? t('popup_singlefile_saving_selection', undefined, 'Saving selection…')
-            : t('popup_singlefile_saving', undefined, 'Saving page…'),
+        normalizedExport === 'pdf'
+            ? t('popup_singlefile_preparing_pdf', undefined, 'Preparing PDF…')
+            : normalizedExport === 'image'
+                ? t('popup_singlefile_preparing_image', undefined, 'Preparing image…')
+                : mode === 'selection'
+                    ? t('popup_singlefile_saving_selection', undefined, 'Saving selection…')
+                    : t('popup_singlefile_saving', undefined, 'Saving page…'),
         'working'
     );
     try {
         const options = {
             ...currentSingleFileOptions,
             mode: mode === 'selection' ? 'selection' : 'page',
+            exportFormat: normalizedExport,
+            saveToApp: isNativeExport ? true : currentSingleFileOptions.saveToApp,
+            downloadInBrowser: isNativeExport ? false : currentSingleFileOptions.downloadInBrowser,
             blockExternalRequests: currentSingleFileOptions.removeScripts !== false,
         };
         const response = await browser.runtime.sendMessage({
@@ -1475,10 +1493,20 @@ async function runSingleFileSaveFromPopup(mode) {
         });
         if (response && response.ok === true) {
             const sizeText = formatSingleFileBytes(Number(response.byteLength) || 0);
-            setSingleFileStatus(
-                t('popup_singlefile_saved', [sizeText], `Saved (${sizeText})`),
-                'success'
-            );
+            if (isNativeExport && response.savedToApp && response.pageId) {
+                setSingleFileStatus(
+                    normalizedExport === 'pdf'
+                        ? t('popup_singlefile_opening_pdf', undefined, 'Opening PDF export in wBlock…')
+                        : t('popup_singlefile_opening_image', undefined, 'Opening image export in wBlock…'),
+                    'success'
+                );
+                await openSavedPagesFromPopup(response.pageId, normalizedExport);
+            } else {
+                setSingleFileStatus(
+                    t('popup_singlefile_saved', [sizeText], `Saved (${sizeText})`),
+                    'success'
+                );
+            }
         } else if (response && response.cancelled) {
             setSingleFileStatus('', 'neutral');
         } else if (response && response.code === 'NO_SELECTION') {
@@ -2642,8 +2670,26 @@ function setupListeners() {
     const singleFileSaveSelectionBtn = document.getElementById('singlefile-save-selection');
     if (singleFileSaveSelectionBtn) {
         singleFileSaveSelectionBtn.addEventListener('click', () => {
-            runSingleFileSaveFromPopup('selection').catch((error) => {
+            runSingleFileSaveFromPopup('selection', 'html').catch((error) => {
                 console.error('[wBlock] Save Selection failed:', error);
+            });
+        });
+    }
+
+    const singleFileSavePdfBtn = document.getElementById('singlefile-save-pdf');
+    if (singleFileSavePdfBtn) {
+        singleFileSavePdfBtn.addEventListener('click', () => {
+            runSingleFileSaveFromPopup('page', 'pdf').catch((error) => {
+                console.error('[wBlock] Save PDF failed:', error);
+            });
+        });
+    }
+
+    const singleFileSaveImageBtn = document.getElementById('singlefile-save-image');
+    if (singleFileSaveImageBtn) {
+        singleFileSaveImageBtn.addEventListener('click', () => {
+            runSingleFileSaveFromPopup('page', 'image').catch((error) => {
+                console.error('[wBlock] Save Image failed:', error);
             });
         });
     }

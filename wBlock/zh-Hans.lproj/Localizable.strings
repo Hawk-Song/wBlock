@@ -1431,4 +1431,29 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Open External Link?" = "打开外部链接？";
 "Open in Safari" = "在 Safari 中打开";
 "The saved HTML archive could not be found." = "未找到已保存的 HTML 存档文件。";
+"Export PDF / Image" = "导出为 PDF / 图片";
+"Export as PDF…" = "导出为 PDF…";
+"Export as Image…" = "导出为图片…";
+"PDF" = "PDF";
+"Image" = "长图";
+"PNG" = "PNG";
+"JPEG" = "JPEG";
+"Layout" = "排版";
+"Full Page" = "整页长图";
+"A4" = "A4 分页";
+"Letter" = "Letter 分页";
+"Width" = "宽度";
+"Auto" = "原宽";
+"Mobile (390pt)" = "手机 (390pt)";
+"Tablet (768pt)" = "平板 (768pt)";
+"Desktop (1024pt)" = "桌面 (1024pt)";
+"Clean Floating Bars" = "隐藏悬浮栏";
+"Rendering Vector PDF…" = "正在生成矢量 PDF…";
+"Rendering Full-Page Image…" = "正在生成整页长图…";
+"Save As…" = "存储为…";
+"pages" = "页";
+"Allow wBlock to add images to Photos in Settings." = "请在系统设置中允许 wBlock 将图片添加到“照片”。";
+"The page image has been saved to your Photos library." = "网页长图已保存到您的“照片”图库。";
+"Could not save this image to Photos." = "无法将此图片保存到“照片”。";
+
 

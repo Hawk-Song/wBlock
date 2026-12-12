@@ -1440,4 +1440,29 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Open External Link?" = "Open External Link?";
 "Open in Safari" = "Open in Safari";
 "The saved HTML archive could not be found." = "The saved HTML archive could not be found.";
+"Export PDF / Image" = "Export PDF / Image";
+"Export as PDF…" = "Export as PDF…";
+"Export as Image…" = "Export as Image…";
+"PDF" = "PDF";
+"Image" = "Image";
+"PNG" = "PNG";
+"JPEG" = "JPEG";
+"Layout" = "Layout";
+"Full Page" = "Full Page";
+"A4" = "A4";
+"Letter" = "Letter";
+"Width" = "Width";
+"Auto" = "Auto";
+"Mobile (390pt)" = "Mobile (390pt)";
+"Tablet (768pt)" = "Tablet (768pt)";
+"Desktop (1024pt)" = "Desktop (1024pt)";
+"Clean Floating Bars" = "Clean Floating Bars";
+"Rendering Vector PDF…" = "Rendering Vector PDF…";
+"Rendering Full-Page Image…" = "Rendering Full-Page Image…";
+"Save As…" = "Save As…";
+"pages" = "pages";
+"Allow wBlock to add images to Photos in Settings." = "Allow wBlock to add images to Photos in Settings.";
+"The page image has been saved to your Photos library." = "The page image has been saved to your Photos library.";
+"Could not save this image to Photos." = "Could not save this image to Photos.";
+
 

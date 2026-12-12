@@ -477,7 +477,20 @@ for (const [label, source] of ARCHIVER_FILES) {
       && !selResult.html.includes("Unselected Paragraph")
       && selResult.html.includes(".kept { color: green; }"));
 
-  // 1g. Cloudflare challenge bailout
+  // 1g. exportFormat normalization & viewportWidth metadata
+  const pdfOpts = api.normalizeOptions({ exportFormat: "pdf", saveToApp: false, downloadInBrowser: true });
+  const imgOpts = api.normalizeOptions({ exportFormat: "IMAGE", saveToApp: false, downloadInBrowser: true });
+  check(`[${label}] normalizeOptions enforces saveToApp=true and downloadInBrowser=false for pdf/image exports`,
+    pdfOpts.exportFormat === "pdf" && pdfOpts.saveToApp === true && pdfOpts.downloadInBrowser === false
+      && imgOpts.exportFormat === "image" && imgOpts.saveToApp === true && imgOpts.downloadInBrowser === false);
+
+  const vpWrap = createMiniDocument({ title: "Viewport Test", url });
+  vpWrap.doc.defaultView.innerWidth = 390;
+  const vpRes = await api.captureDocument({ doc: vpWrap.doc, pageUrl: url, options: { mode: "page" } });
+  check(`[${label}] captureDocument records viewportWidth for native PDF/Image rendering`,
+    vpRes.ok === true && vpRes.viewportWidth === 390);
+
+  // 1h. Cloudflare challenge bailout
   const cfSandbox = loadArchiver(source, { href: "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b" });
   check(`[${label}] skips installation completely on Cloudflare challenge pages`,
     cfSandbox.api === undefined && cfSandbox.messages.length === 0);
@@ -540,17 +553,23 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     });
     await settle(25);
 
-    // Context menu click triggers SingleFile page & selection capture
+    // Context menu clicks trigger SingleFile page, selection, PDF, and Image captures
     h.executed.length = 0;
     tabMessages.length = 0;
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-page" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-selection" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
-    check(`[${label}] context menu clicks trigger SingleFile Save Page and Save Selection captures`,
+    h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-pdf" }, { id: 1, url: "https://example.com/article" });
+    await settle(20);
+    h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-image" }, { id: 1, url: "https://example.com/article" });
+    await settle(20);
+    check(`[${label}] context menu clicks trigger SingleFile Page, Selection, PDF, and Image captures`,
       h.executed.some((e) => Array.isArray(e.files) && e.files.includes("page-archiver.js"))
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "page")
-        && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "selection"));
+        && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "selection")
+        && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.exportFormat === "pdf")
+        && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.exportFormat === "image"));
 
     // fetchResource validation & success
     const badSender = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://cdn.example.com/small.png" }, {});
@@ -565,7 +584,7 @@ for (const [label, filePath] of BACKGROUND_FILES) {
         && goodFetch.mimeType === "image/png"
         && goodFetch.base64 === "iVBORw==");
 
-    // storeNativeArchive multi-chunk upload (> 384 KB -> 3 chunks)
+    // storeNativeArchive multi-chunk upload (> 384 KB -> 3 chunks) with viewportWidth & exportFormat
     nativeCalls.length = 0;
     const bigHtml = "<!DOCTYPE html><html><body>" + "A".repeat(800_000) + "</body></html>";
     const storeResp = await h.onMessage({
@@ -577,16 +596,33 @@ for (const [label, filePath] of BACKGROUND_FILES) {
       html: bigHtml,
       resourceCount: 5,
       selectionOnly: false,
+      viewportWidth: 390,
+      exportFormat: "pdf",
     }, { tab: { id: 1 }, url: "https://example.com/big" });
     const beginCall = nativeCalls.find((c) => c.action === "beginSavedPageUpload");
     const chunkCalls = nativeCalls.filter((c) => c.action === "appendSavedPageChunk");
     const finishCall = nativeCalls.find((c) => c.action === "finishSavedPageUpload");
-    check(`[${label}] wblock:singlefile:storeNativeArchive splits >384KB HTML into sequential chunks and finishes cleanly`,
+    check(`[${label}] wblock:singlefile:storeNativeArchive splits >384KB HTML into sequential chunks and forwards viewportWidth & exportFormat`,
       storeResp?.ok === true
         && beginCall?.totalChunks === 3
+        && beginCall?.viewportWidth === 390
         && chunkCalls.length === 3
         && chunkCalls.map((c) => c.chunkIndex).join(",") === "0,1,2"
-        && finishCall?.uploadId === beginCall?.uploadId);
+        && finishCall?.uploadId === beginCall?.uploadId
+        && finishCall?.exportFormat === "pdf");
+
+    // openSavedPages forwards exportFormat and encodes export query param
+    nativeCalls.length = 0;
+    const openResp = await h.onMessage({
+      action: "wblock:singlefile:openSavedPages",
+      pageId: "11111111-1111-4111-8111-111111111111",
+      exportFormat: "image",
+    }, { tab: { id: 1 }, url: "https://example.com/big" });
+    const openNative = nativeCalls.find((c) => c.action === "openApp" && c.destination === "saved-pages");
+    check(`[${label}] wblock:singlefile:openSavedPages forwards exportFormat and builds deep-link URL`,
+      openResp?.ok === true
+        && openNative?.exportFormat === "image"
+        && openResp?.appUrl === "wblockapp://saved-pages?id=11111111-1111-4111-8111-111111111111&export=image");
 
     // savePage authorization & Cloudflare guard
     const unauthSave = await h.onMessage({ action: "wblock:singlefile:savePage", tabId: 1 }, { tab: { id: 1 }, url: "https://evil.example/" });
@@ -605,7 +641,7 @@ for (const [label, filePath] of BACKGROUND_FILES) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. popup.js SingleFile UI integration
+// 3. popup.js SingleFile & PDF/Image UI integration
 // ---------------------------------------------------------------------------
 {
   const rawPopup = readRepo("wBlock Scripts (iOS)", "Resources", "pages", "popup", "popup.js");
@@ -630,6 +666,7 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     "videos-panel", "videos-list", "videos-empty", "video-longpress-row", "video-longpress-toggle",
     "videos-rescan", "open-video-downloads",
     "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-selection",
+    "singlefile-save-pdf", "singlefile-save-image",
     "singlefile-status", "singlefile-options-toggle", "singlefile-options-panel",
     "sf-opt-save-app", "sf-opt-browser-dl", "sf-opt-remove-scripts", "sf-opt-remove-hidden",
     "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-remove-frames", "open-saved-pages",
@@ -734,6 +771,47 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     saveReq?.tabId === 11
       && saveReq?.options?.mode === "page"
       && elements.get("singlefile-status").textContent.includes("1.46 MB"));
+
+  // Click Save PDF
+  nativeMessages.length = 0;
+  runtimeMessages.length = 0;
+  nextSaveReply = {
+    ok: true,
+    byteLength: 512_000,
+    resourceCount: 6,
+    savedToApp: true,
+    pageId: "22222222-2222-4222-8222-222222222222",
+  };
+  elements.get("singlefile-save-pdf").dispatchEvent({ type: "click" });
+  await settle(15);
+  const pdfSaveReq = runtimeMessages.find((m) => m.action === "wblock:singlefile:savePage");
+  const pdfOpenReq = nativeMessages.find((m) => m.action === "openApp" && m.destination === "saved-pages");
+  check("[popup.js] Save PDF button captures with exportFormat=pdf and opens wBlock PDF exporter",
+    pdfSaveReq?.options?.exportFormat === "pdf"
+      && pdfSaveReq?.options?.saveToApp === true
+      && pdfSaveReq?.options?.downloadInBrowser === false
+      && pdfOpenReq?.pageId === "22222222-2222-4222-8222-222222222222"
+      && pdfOpenReq?.exportFormat === "pdf");
+
+  // Click Save Image
+  nativeMessages.length = 0;
+  runtimeMessages.length = 0;
+  nextSaveReply = {
+    ok: true,
+    byteLength: 600_000,
+    resourceCount: 8,
+    savedToApp: true,
+    pageId: "33333333-3333-4333-8333-333333333333",
+  };
+  elements.get("singlefile-save-image").dispatchEvent({ type: "click" });
+  await settle(15);
+  const imgSaveReq = runtimeMessages.find((m) => m.action === "wblock:singlefile:savePage");
+  const imgOpenReq = nativeMessages.find((m) => m.action === "openApp" && m.destination === "saved-pages");
+  check("[popup.js] Save Image button captures with exportFormat=image and opens wBlock image exporter",
+    imgSaveReq?.options?.exportFormat === "image"
+      && imgSaveReq?.options?.saveToApp === true
+      && imgOpenReq?.pageId === "33333333-3333-4333-8333-333333333333"
+      && imgOpenReq?.exportFormat === "image");
 
   // Click Save Selection with NO_SELECTION error
   nextSaveReply = { ok: false, code: "NO_SELECTION", error: "No selection" };

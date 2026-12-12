@@ -2,7 +2,9 @@
 // SavedPageManager, and WebExtensionRequestHandler chunked archive uploads.
 // Run via scripts/run-ci-tests.sh.
 
+import CoreGraphics
 import Foundation
+import ImageIO
 import wBlockCoreService
 
 private func assertCheck(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -21,6 +23,50 @@ private func respondAsync(_ message: [String: Any]) async -> [String: Any] {
     }
 }
 
+private func makeSyntheticVectorPDF(width: CGFloat, height: CGFloat) -> Data {
+    let data = NSMutableData()
+    let consumer = CGDataConsumer(data: data as CFMutableData)!
+    var mediaBox = CGRect(x: 0, y: 0, width: width, height: height)
+    let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)!
+    ctx.beginPDFPage(nil)
+    // Top half (in bottom-up PDF coordinates): RED
+    ctx.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: height / 2, width: width, height: height / 2))
+    // Bottom half (in bottom-up PDF coordinates): BLUE
+    ctx.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+    ctx.endPDFPage()
+    ctx.closePDF()
+    return data as Data
+}
+
+private func sampleRGBA(imageData: Data, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, width: Int, height: Int)? {
+    guard let src = CGImageSourceCreateWithData(imageData as CFData, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        return nil
+    }
+    let w = cgImage.width
+    let h = cgImage.height
+    guard x >= 0, x < w, y >= 0, y < h else { return nil }
+    var pixels = [UInt8](repeating: 0, count: w * h * 4)
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+    guard let ctx = CGContext(
+        data: &pixels,
+        width: w,
+        height: h,
+        bitsPerComponent: 8,
+        bytesPerRow: w * 4,
+        space: cs,
+        bitmapInfo: info
+    ) else {
+        return nil
+    }
+    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let offset = (y * w + x) * 4
+    return (pixels[offset], pixels[offset + 1], pixels[offset + 2], w, h)
+}
+
 @main
 struct SavedPagesTestRunner {
     static func main() async {
@@ -32,18 +78,24 @@ struct SavedPagesTestRunner {
             try? FileManager.default.removeItem(at: tempDir)
         }
 
-        // 1. SavedPageLink encode/decode
+        // 1. SavedPageLink encode/decode (including PDF & Image export intents)
         do {
             let id = UUID()
             let listURL = SavedPageLink.appURL()
             let detailURL = SavedPageLink.appURL(pageID: id)
+            let pdfURL = SavedPageLink.appURL(pageID: id, exportIntent: .pdf)
+            let imageURL = SavedPageLink.appURL(pageID: id, exportIntent: .image)
             let parsedList = SavedPageLink.parse(listURL)
             let parsedDetail = SavedPageLink.parse(detailURL)
+            let parsedPDF = SavedPageLink.parse(pdfURL)
+            let parsedImage = SavedPageLink.parse(imageURL)
             let parsedOther = SavedPageLink.parse(URL(string: "wblockapp://downloads")!)
             let parsedHttp = SavedPageLink.parse(URL(string: "https://example.com/saved-pages")!)
 
-            assertCheck(parsedList.matched && parsedList.pageID == nil, "SavedPageLink parses wblockapp://saved-pages")
-            assertCheck(parsedDetail.matched && parsedDetail.pageID == id, "SavedPageLink round-trips page UUID")
+            assertCheck(parsedList.matched && parsedList.pageID == nil && parsedList.exportIntent == nil, "SavedPageLink parses wblockapp://saved-pages")
+            assertCheck(parsedDetail.matched && parsedDetail.pageID == id && parsedDetail.exportIntent == nil, "SavedPageLink round-trips page UUID")
+            assertCheck(parsedPDF.matched && parsedPDF.pageID == id && parsedPDF.exportIntent == .pdf, "SavedPageLink round-trips PDF export intent")
+            assertCheck(parsedImage.matched && parsedImage.pageID == id && parsedImage.exportIntent == .image, "SavedPageLink round-trips image export intent")
             assertCheck(!parsedOther.matched && !parsedHttp.matched, "SavedPageLink ignores unrelated hosts and schemes")
         }
 
@@ -220,6 +272,7 @@ struct SavedPagesTestRunner {
                 "totalBytes": payloadData.count,
                 "resourceCount": 4,
                 "selectionOnly": true,
+                "viewportWidth": 390,
             ])
             assertCheck((beginReply["ok"] as? Bool) == true, "WebExtensionRequestHandler beginSavedPageUpload succeeds")
 
@@ -234,20 +287,103 @@ struct SavedPagesTestRunner {
             let finishReply = await respondAsync([
                 "action": "finishSavedPageUpload",
                 "uploadId": "sf_native_01",
+                "exportFormat": "pdf",
             ])
             let appUrl = finishReply["appUrl"] as? String ?? ""
             let pageIDStr = finishReply["pageId"] as? String ?? ""
             assertCheck(
                 (finishReply["ok"] as? Bool) == true
                     && UUID(uuidString: pageIDStr) != nil
-                    && appUrl.hasPrefix("wblockapp://saved-pages?id="),
-                "WebExtensionRequestHandler finishSavedPageUpload persists archive and returns saved-pages deep link"
+                    && appUrl.hasPrefix("wblockapp://saved-pages?id=")
+                    && appUrl.contains("export=pdf"),
+                "WebExtensionRequestHandler finishSavedPageUpload persists archive and returns PDF export deep link"
             )
 
             let stored = SavedPageStorage.loadIndex(containerURL: handlerDir)
-            assertCheck(stored.count == 1 && stored[0].selectionOnly == true, "Native upload appears in SavedPageStorage index")
+            assertCheck(
+                stored.count == 1 && stored[0].selectionOnly == true && stored[0].viewportWidth == 390,
+                "Native upload persists selectionOnly and viewportWidth in SavedPageStorage index"
+            )
         }
 
-        print("All SingleFile Saved Pages Swift checks passed")
+        // 7. PageSnapshotRenderer: filename sanitization, HTML prep, scale bounds, vector PDF pagination, PNG/JPEG rasterization
+        do {
+            let pdfName = PageSnapshotRenderer.suggestedExportFileName(title: "Audit: Report / 2026", format: .pdf)
+            let pngName = PageSnapshotRenderer.suggestedExportFileName(title: "", originalFileName: "My Page.html", format: .png)
+            let jpgName = PageSnapshotRenderer.suggestedExportFileName(title: "Long Shot", format: .jpeg)
+            assertCheck(pdfName == "Audit Report 2026.pdf", "suggestedExportFileName sanitizes unsafe characters for PDF")
+            assertCheck(pngName == "My Page.png" && jpgName == "Long Shot.jpg", "suggestedExportFileName strips .html and applies image extensions")
+
+            let prepared = PageSnapshotRenderer.prepareHTMLForExport("<html><head><title>T</title></head><body>Hi</body></html>", hideFixedElements: true)
+            assertCheck(
+                prepared.contains("-webkit-print-color-adjust: exact")
+                    && prepared.contains("data-wblock-export-unfix=\"fixed-float\""),
+                "prepareHTMLForExport injects print-color-adjust and floating-bar cleanup CSS"
+            )
+
+            let normalScale = PageSnapshotRenderer.effectiveRasterScale(pointSize: CGSize(width: 390, height: 3000), desiredScale: 2.0)
+            let tallScale = PageSnapshotRenderer.effectiveRasterScale(pointSize: CGSize(width: 390, height: 30_000), desiredScale: 2.0)
+            assertCheck(abs(normalScale - 2.0) < 0.001, "effectiveRasterScale preserves 2x Retina sharpness on normal pages")
+            assertCheck(
+                30_000 * tallScale <= CGFloat(PageSnapshotRenderer.defaultMaxImagePixelHeight) + 1
+                    && (390 * tallScale) * (30_000 * tallScale) <= CGFloat(PageSnapshotRenderer.defaultMaxImageTotalPixels) + 1000,
+                "effectiveRasterScale bounds height and total pixel budget on ultra-tall pages"
+            )
+
+            let syntheticPDF = makeSyntheticVectorPDF(width: 400, height: 2000)
+
+            // Paginate 400x2000 continuous vector PDF into A4 (printable height 793.89pt -> 3 pages)
+            let a4Size = PDFPageLayout.a4.pageSizePoints!
+            let paginated = try PageSnapshotRenderer.paginateVectorPDF(continuousPDFData: syntheticPDF, pageSize: a4Size, margin: 24)
+            let paginatedDoc = CGDataProvider(data: paginated.data as CFData).flatMap(CGPDFDocument.init)
+            let firstPageBox = paginatedDoc?.page(at: 1)?.getBoxRect(.mediaBox) ?? .zero
+            assertCheck(
+                paginated.pageCount == 3
+                    && paginatedDoc?.numberOfPages == 3
+                    && abs(firstPageBox.width - a4Size.width) < 1
+                    && abs(firstPageBox.height - a4Size.height) < 1,
+                "paginateVectorPDF slices continuous vector PDF into exact A4 pages"
+            )
+
+            // Rasterize continuous vector PDF to PNG and verify header, size, and right-side-up orientation
+            let pngOut = try PageSnapshotRenderer.rasterizePDFToImage(
+                continuousPDFData: syntheticPDF,
+                format: .png,
+                desiredScale: 1.0
+            )
+            let pngMagic = [UInt8](pngOut.data.prefix(4))
+            let topSample = sampleRGBA(imageData: pngOut.data, x: 200, y: 50)
+            let bottomSample = sampleRGBA(imageData: pngOut.data, x: 200, y: 1950)
+            assertCheck(
+                pngMagic == [0x89, 0x50, 0x4E, 0x47]
+                    && Int(pngOut.pixelSize.width) == 400
+                    && Int(pngOut.pixelSize.height) == 2000,
+                "rasterizePDFToImage produces valid PNG with exact dimensions"
+            )
+            assertCheck(
+                (topSample?.r ?? 0) > 220 && (topSample?.b ?? 255) < 35
+                    && (bottomSample?.b ?? 0) > 220 && (bottomSample?.r ?? 255) < 35,
+                "rasterizePDFToImage preserves upright top-to-bottom PDF orientation (top=RED, bottom=BLUE)"
+            )
+
+            // Rasterize to JPEG and verify magic bytes & dimensions
+            let jpgOut = try PageSnapshotRenderer.rasterizePDFToImage(
+                continuousPDFData: syntheticPDF,
+                format: .jpeg,
+                desiredScale: 1.0,
+                jpegQuality: 0.88
+            )
+            let jpgMagic = [UInt8](jpgOut.data.prefix(3))
+            assertCheck(
+                jpgMagic == [0xFF, 0xD8, 0xFF]
+                    && Int(jpgOut.pixelSize.width) == 400
+                    && Int(jpgOut.pixelSize.height) == 2000,
+                "rasterizePDFToImage produces valid JPEG with exact dimensions"
+            )
+        } catch {
+            assertCheck(false, "PageSnapshotRenderer test threw unexpected error: \(error)")
+        }
+
+        print("All SingleFile Saved Pages & PDF/Image Export Swift checks passed")
     }
 }

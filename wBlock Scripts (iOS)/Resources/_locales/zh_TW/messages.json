@@ -509,5 +509,61 @@
   "singlefile_action_share": {
     "message": "分享",
     "description": "Overlay action button to invoke system share sheet with the HTML file."
+  },
+  "popup_singlefile_save_pdf": {
+    "message": "存為 PDF",
+    "description": "Button label in popup to export the current webpage as a vector PDF."
+  },
+  "popup_singlefile_save_image": {
+    "message": "存為長圖",
+    "description": "Button label in popup to export the current webpage as a full-page image."
+  },
+  "popup_singlefile_preparing_pdf": {
+    "message": "正在準備 PDF…",
+    "description": "Popup status shown while capturing the page for PDF export."
+  },
+  "popup_singlefile_preparing_image": {
+    "message": "正在準備長圖…",
+    "description": "Popup status shown while capturing the page for full-page image export."
+  },
+  "popup_singlefile_opening_pdf": {
+    "message": "正在 wBlock 中開啟 PDF 匯出…",
+    "description": "Popup status shown when handing off captured page to wBlock PDF exporter."
+  },
+  "popup_singlefile_opening_image": {
+    "message": "正在 wBlock 中開啟長圖匯出…",
+    "description": "Popup status shown when handing off captured page to wBlock image exporter."
+  },
+  "singlefile_status_preparing_pdf": {
+    "message": "正在準備 PDF…",
+    "description": "In-page overlay status while capturing the page for PDF export."
+  },
+  "singlefile_status_preparing_image": {
+    "message": "正在準備長圖…",
+    "description": "In-page overlay status while capturing the page for image export."
+  },
+  "singlefile_status_ready_pdf": {
+    "message": "PDF 已就緒",
+    "description": "In-page overlay title when captured page is ready for PDF export in wBlock."
+  },
+  "singlefile_status_ready_image": {
+    "message": "長圖已就緒",
+    "description": "In-page overlay title when captured page is ready for image export in wBlock."
+  },
+  "singlefile_action_export_pdf": {
+    "message": "在 wBlock 匯出 PDF",
+    "description": "Overlay action button to open PDF export sheet in wBlock."
+  },
+  "singlefile_action_export_image": {
+    "message": "在 wBlock 匯出長圖",
+    "description": "Overlay action button to open full-page image export sheet in wBlock."
+  },
+  "context_menu_singlefile_save_pdf": {
+    "message": "將目前頁面存為 PDF",
+    "description": "macOS Safari context menu item to save the current webpage as a PDF."
+  },
+  "context_menu_singlefile_save_image": {
+    "message": "將目前頁面存為圖片",
+    "description": "macOS Safari context menu item to save the current webpage as a full-page image."
   }
 }

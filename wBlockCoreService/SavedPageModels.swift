@@ -8,6 +8,21 @@
 
 import Foundation
 
+public enum PageExportIntent: String, Codable, CaseIterable, Hashable, Sendable {
+    case pdf
+    case image
+}
+
+public struct SavedPageNavigationRequest: Equatable, Hashable, Sendable {
+    public let pageID: UUID?
+    public let exportIntent: PageExportIntent?
+
+    public init(pageID: UUID? = nil, exportIntent: PageExportIntent? = nil) {
+        self.pageID = pageID
+        self.exportIntent = exportIntent
+    }
+}
+
 public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendable {
     public let id: UUID
     public var title: String
@@ -18,6 +33,7 @@ public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var fileSizeBytes: Int64
     public var resourceCount: Int
     public var selectionOnly: Bool
+    public var viewportWidth: Int?
     public let createdAt: Date
 
     public init(
@@ -30,6 +46,7 @@ public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendabl
         fileSizeBytes: Int64,
         resourceCount: Int = 0,
         selectionOnly: Bool = false,
+        viewportWidth: Int? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -41,6 +58,7 @@ public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendabl
         self.fileSizeBytes = fileSizeBytes
         self.resourceCount = resourceCount
         self.selectionOnly = selectionOnly
+        self.viewportWidth = viewportWidth
         self.createdAt = createdAt
     }
 
@@ -51,32 +69,42 @@ public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendabl
     }
 }
 
-/// Deep-link builder and parser for `wblockapp://saved-pages` and `wblockapp://saved-pages?id=<uuid>`.
+/// Deep-link builder and parser for `wblockapp://saved-pages`,
+/// `wblockapp://saved-pages?id=<uuid>`, and `wblockapp://saved-pages?id=<uuid>&export=pdf|image`.
 public enum SavedPageLink {
     public static let scheme = "wblockapp"
     public static let savedPagesHost = "saved-pages"
 
-    public static func appURL(pageID: UUID? = nil) -> URL {
+    public static func appURL(pageID: UUID? = nil, exportIntent: PageExportIntent? = nil) -> URL {
         var components = URLComponents()
         components.scheme = scheme
         components.host = savedPagesHost
+        var queryItems: [URLQueryItem] = []
         if let pageID {
-            components.queryItems = [URLQueryItem(name: "id", value: pageID.uuidString)]
+            queryItems.append(URLQueryItem(name: "id", value: pageID.uuidString))
+        }
+        if let exportIntent {
+            queryItems.append(URLQueryItem(name: "export", value: exportIntent.rawValue))
+        }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
         }
         return components.url ?? URL(string: "\(scheme)://\(savedPagesHost)")!
     }
 
-    /// Returns `(matched: Bool, pageID: UUID?)` so callers can distinguish
-    /// "not a saved-pages link" from "open saved-pages tab (with optional page ID)".
-    public static func parse(_ url: URL) -> (matched: Bool, pageID: UUID?) {
+    /// Returns `(matched: Bool, pageID: UUID?, exportIntent: PageExportIntent?)` so callers
+    /// can distinguish "not a saved-pages link" from "open saved-pages tab (with optional page ID and export intent)".
+    public static func parse(_ url: URL) -> (matched: Bool, pageID: UUID?, exportIntent: PageExportIntent?) {
         guard url.scheme?.lowercased() == scheme,
               url.host?.lowercased() == savedPagesHost else {
-            return (false, nil)
+            return (false, nil, nil)
         }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let rawID = components?.queryItems?.first(where: { $0.name == "id" })?.value
         let pageID = rawID.flatMap(UUID.init(uuidString:))
-        return (true, pageID)
+        let rawExport = components?.queryItems?.first(where: { $0.name == "export" })?.value?.lowercased()
+        let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
+        return (true, pageID, exportIntent)
     }
 }
 
@@ -122,6 +150,7 @@ private struct SavedPageUploadManifest: Codable, Sendable {
     let expectedTotalBytes: Int64
     let resourceCount: Int
     let selectionOnly: Bool
+    let viewportWidth: Int?
     let savedAt: Date
     let createdAt: Date
 }
@@ -330,6 +359,7 @@ public enum SavedPageStorage {
         expectedTotalBytes: Int64,
         resourceCount: Int,
         selectionOnly: Bool,
+        viewportWidth: Int? = nil,
         savedAt: Date = Date(),
         containerURL: URL? = nil
     ) throws {
@@ -354,6 +384,9 @@ public enum SavedPageStorage {
         let cleanTitle = sanitizeTitle(title, fallbackURL: sourceURL)
         let cleanFile = sanitizeFileName(fileName, fallbackTitle: cleanTitle)
         let cleanHost = sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedViewportWidth: Int? = viewportWidth.flatMap { width in
+            width >= 240 && width <= 4096 ? width : nil
+        }
         let manifest = SavedPageUploadManifest(
             uploadID: uploadID,
             title: cleanTitle,
@@ -364,6 +397,7 @@ public enum SavedPageStorage {
             expectedTotalBytes: expectedTotalBytes,
             resourceCount: max(0, resourceCount),
             selectionOnly: selectionOnly,
+            viewportWidth: sanitizedViewportWidth,
             savedAt: savedAt,
             createdAt: Date()
         )
@@ -474,6 +508,7 @@ public enum SavedPageStorage {
             fileSizeBytes: Int64(combined.count),
             resourceCount: manifest.resourceCount,
             selectionOnly: manifest.selectionOnly,
+            viewportWidth: manifest.viewportWidth,
             createdAt: manifest.savedAt
         )
         var items = loadIndexLocked(containerURL: containerURL)

@@ -2749,6 +2749,12 @@
       }
       const uploadId = `sf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / SINGLEFILE_NATIVE_CHUNK_BYTES));
+      const rawViewportWidth = Number(message.viewportWidth);
+      const viewportWidth = Number.isFinite(rawViewportWidth) && rawViewportWidth >= 240 && rawViewportWidth <= 4096
+        ? Math.round(rawViewportWidth)
+        : undefined;
+      const rawExportFormat = typeof message.exportFormat === "string" ? message.exportFormat.toLowerCase() : "";
+      const exportFormat = rawExportFormat === "pdf" || rawExportFormat === "image" ? rawExportFormat : undefined;
       try {
         const beginResp = await sendPriorityNativeMessage({
           action: "beginSavedPageUpload",
@@ -2761,6 +2767,7 @@
           totalBytes: bytes.byteLength,
           resourceCount: Math.max(0, Number(message.resourceCount) || 0),
           selectionOnly: message.selectionOnly === true,
+          ...(viewportWidth !== undefined ? { viewportWidth } : {}),
           savedAt: typeof message.savedAt === "string" ? message.savedAt : new Date().toISOString()
         });
         if (!beginResp || beginResp.ok !== true) {
@@ -2791,7 +2798,8 @@
         }
         const finishResp = await sendPriorityNativeMessage({
           action: "finishSavedPageUpload",
-          uploadId
+          uploadId,
+          ...(exportFormat ? { exportFormat } : {})
         });
         if (!finishResp || finishResp.ok !== true) {
           return {
@@ -2812,14 +2820,20 @@
     }
     if (message && message.action === "wblock:singlefile:openSavedPages") {
       const pageId = typeof message.pageId === "string" ? message.pageId.slice(0, 64) : "";
+      const rawExportFormat = typeof message.exportFormat === "string" ? message.exportFormat.toLowerCase() : "";
+      const exportFormat = rawExportFormat === "pdf" || rawExportFormat === "image" ? rawExportFormat : "";
       const nativeResp = await sendPriorityNativeMessage({
         action: "openApp",
         destination: "saved-pages",
-        ...(pageId ? { pageId } : {})
+        ...(pageId ? { pageId } : {}),
+        ...(exportFormat ? { exportFormat } : {})
       }).catch(() => null);
       const opened = Boolean(nativeResp && nativeResp.ok === true);
-      const appUrl = pageId
-        ? `wblockapp://saved-pages?id=${encodeURIComponent(pageId)}`
+      const params = [];
+      if (pageId) params.push(`id=${encodeURIComponent(pageId)}`);
+      if (exportFormat) params.push(`export=${encodeURIComponent(exportFormat)}`);
+      const appUrl = params.length > 0
+        ? `wblockapp://saved-pages?${params.join("&")}`
         : "wblockapp://saved-pages";
       return { ok: true, opened, appUrl };
     }
@@ -4384,6 +4398,8 @@
     const ZAP_MENU_ID = "wblock-zap-element";
     const SINGLEFILE_PAGE_MENU_ID = "wblock-singlefile-save-page";
     const SINGLEFILE_SELECTION_MENU_ID = "wblock-singlefile-save-selection";
+    const SINGLEFILE_PDF_MENU_ID = "wblock-singlefile-save-pdf";
+    const SINGLEFILE_IMAGE_MENU_ID = "wblock-singlefile-save-image";
     // Rebuilt on every background start, since the background is non-persistent.
     Promise.resolve(zapContextMenus.removeAll()).then(() => {
       zapContextMenus.create({
@@ -4402,6 +4418,18 @@
         id: SINGLEFILE_SELECTION_MENU_ID,
         title: browser.i18n.getMessage("context_menu_singlefile_save_selection") || "Save Selection (SingleFile)",
         contexts: ["selection"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+      zapContextMenus.create({
+        id: SINGLEFILE_PDF_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_singlefile_save_pdf") || "Save Page as PDF",
+        contexts: ["page", "link", "image", "video", "audio", "frame"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+      zapContextMenus.create({
+        id: SINGLEFILE_IMAGE_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_singlefile_save_image") || "Save Page as Image",
+        contexts: ["page", "link", "image", "video", "audio", "frame"],
         documentUrlPatterns: ["http://*/*", "https://*/*"],
       });
     }).catch((error) => console.warn("[wBlock] Context menu setup failed:", error));
@@ -4428,6 +4456,15 @@
         await triggerSingleFileSaveInTab(tab.id, {
           mode: info.menuItemId === SINGLEFILE_SELECTION_MENU_ID ? "selection" : "page",
           downloadInBrowser: true
+        });
+        return;
+      }
+      if (info.menuItemId === SINGLEFILE_PDF_MENU_ID || info.menuItemId === SINGLEFILE_IMAGE_MENU_ID) {
+        await triggerSingleFileSaveInTab(tab.id, {
+          mode: "page",
+          exportFormat: info.menuItemId === SINGLEFILE_IMAGE_MENU_ID ? "image" : "pdf",
+          saveToApp: true,
+          downloadInBrowser: false
         });
       }
     });

@@ -34,7 +34,7 @@ struct VideoDownloadsView: View {
     @ObservedObject var savedPageManager: SavedPageManager = .shared
     var openQueueToken: Int = 0
     var openPagesToken: Int = 0
-    @Binding var pendingSavedPageID: UUID?
+    @Binding var pendingSavedPageNavigation: SavedPageNavigationRequest?
     var searchRequest: Int = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -52,6 +52,7 @@ struct VideoDownloadsView: View {
 
     @State private var playingItem: VideoDownloadItem?
     @State private var viewingPage: SavedPageItem?
+    @State private var exportingPageRequest: PageExportSheetRequest?
     @State private var renamingItem: VideoDownloadItem?
     @State private var renameItemText = ""
     @State private var renamingPage: SavedPageItem?
@@ -137,8 +138,8 @@ struct VideoDownloadsView: View {
                 selectedSegment = .pages
                 openPendingSavedPageIfNeeded()
             }
-            .onChangeCompat(of: pendingSavedPageID) { _, newID in
-                guard newID != nil else { return }
+            .onChangeCompat(of: pendingSavedPageNavigation) { _, newRequest in
+                guard newRequest != nil else { return }
                 savedPageManager.reloadFromDisk()
                 selectedSegment = .pages
                 openPendingSavedPageIfNeeded()
@@ -233,6 +234,12 @@ struct VideoDownloadsView: View {
                     SavedPageRowCard(
                         page: page,
                         onOpen: { viewingPage = page },
+                        onExportPDF: {
+                            exportingPageRequest = PageExportSheetRequest(page: page, initialFormat: .pdf)
+                        },
+                        onExportImage: {
+                            exportingPageRequest = PageExportSheetRequest(page: page, initialFormat: .png)
+                        },
                         onExport: { exportSavedPage(page) },
                         onShare: { shareSavedPage(page) },
                         onOpenOriginalURL: {
@@ -291,7 +298,7 @@ struct VideoDownloadsView: View {
     private func handleAppear() {
         let consumed = downloadManager.consumePendingExtensionDownloads()
         savedPageManager.reloadFromDisk()
-        if pendingSavedPageID != nil {
+        if pendingSavedPageNavigation != nil {
             selectedSegment = .pages
             openPendingSavedPageIfNeeded()
         } else if !consumed.isEmpty || (completedCount == 0 && queueCount > 0 && selectedSegment != .pages) {
@@ -300,9 +307,18 @@ struct VideoDownloadsView: View {
     }
 
     private func openPendingSavedPageIfNeeded() {
-        guard let targetID = pendingSavedPageID else { return }
-        pendingSavedPageID = nil
-        if let found = savedPageManager.page(withID: targetID) {
+        guard let request = pendingSavedPageNavigation else { return }
+        pendingSavedPageNavigation = nil
+        guard let targetID = request.pageID,
+              let found = savedPageManager.page(withID: targetID) else { return }
+        if let exportIntent = request.exportIntent {
+            viewingPage = nil
+            exportingPageRequest = PageExportSheetRequest(
+                page: found,
+                initialFormat: exportIntent == .image ? .png : .pdf
+            )
+        } else {
+            exportingPageRequest = nil
             viewingPage = found
         }
     }
@@ -333,6 +349,7 @@ struct VideoDownloadsView: View {
         SavedPageSheetsPresentationModifier(
             savedPageManager: savedPageManager,
             viewingPage: $viewingPage,
+            exportingPageRequest: $exportingPageRequest,
             renamingPage: $renamingPage,
             renamePageText: $renamePageText,
             pendingDeletePage: $pendingDeletePage,
@@ -347,6 +364,7 @@ struct VideoDownloadsView: View {
         SavedPageSheetsPresentationModifier(
             savedPageManager: savedPageManager,
             viewingPage: $viewingPage,
+            exportingPageRequest: $exportingPageRequest,
             renamingPage: $renamingPage,
             renamePageText: $renamePageText,
             pendingDeletePage: $pendingDeletePage,
@@ -1484,6 +1502,7 @@ private struct VideoSheetsPresentationModifier: ViewModifier {
 private struct SavedPageSheetsPresentationModifier: ViewModifier {
     @ObservedObject var savedPageManager: SavedPageManager
     @Binding var viewingPage: SavedPageItem?
+    @Binding var exportingPageRequest: PageExportSheetRequest?
     @Binding var renamingPage: SavedPageItem?
     @Binding var renamePageText: String
     @Binding var pendingDeletePage: SavedPageItem?
@@ -1505,6 +1524,15 @@ private struct SavedPageSheetsPresentationModifier: ViewModifier {
                         fileURL: fileURL,
                         onExport: { onExportPage(page) },
                         onShare: { onSharePage(page) }
+                    )
+                }
+            }
+            .sheet(item: $exportingPageRequest) { request in
+                if let fileURL = savedPageManager.fileURL(for: request.page) {
+                    SavedPageExportSheet(
+                        page: request.page,
+                        fileURL: fileURL,
+                        initialFormat: request.initialFormat
                     )
                 }
             }
@@ -1580,7 +1608,7 @@ struct VideoDownloadsEventBridge: ViewModifier {
     let tabSelection: AppTabSelection
     @Binding var downloadsOpenQueueToken: Int
     @Binding var downloadsOpenPagesToken: Int
-    @Binding var pendingSavedPageID: UUID?
+    @Binding var pendingSavedPageNavigation: SavedPageNavigationRequest?
     @Binding var activeVideoDownloadCount: Int
 
     func body(content: Content) -> some View {
@@ -1594,7 +1622,13 @@ struct VideoDownloadsEventBridge: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSavedPagesRequest)) { note in
                 tabSelection.value = 3
                 SavedPageManager.shared.reloadFromDisk()
-                pendingSavedPageID = note.object as? UUID
+                if let request = note.object as? SavedPageNavigationRequest {
+                    pendingSavedPageNavigation = request
+                } else if let pageID = note.object as? UUID {
+                    pendingSavedPageNavigation = SavedPageNavigationRequest(pageID: pageID)
+                } else {
+                    pendingSavedPageNavigation = nil
+                }
                 downloadsOpenPagesToken += 1
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockDownloadVideoRequest)) { note in

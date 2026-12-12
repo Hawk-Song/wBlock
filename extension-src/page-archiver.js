@@ -44,6 +44,7 @@
 
   const DEFAULT_OPTIONS = Object.freeze({
     mode: "page",
+    exportFormat: "html",
     removeScripts: true,
     removeHiddenElements: true,
     removeAlternativeFonts: true,
@@ -109,8 +110,12 @@
   const normalizeOptions = raw => {
     const src = raw && typeof raw === "object" ? raw : {};
     const maxMB = Number(src.maxResourceSizeMB);
+    const rawExport = typeof src.exportFormat === "string" ? src.exportFormat.toLowerCase() : "html";
+    const exportFormat = rawExport === "pdf" || rawExport === "image" ? rawExport : "html";
+    const isNativeExport = exportFormat === "pdf" || exportFormat === "image";
     return {
       mode: src.mode === "selection" ? "selection" : "page",
+      exportFormat,
       removeScripts: src.removeScripts !== false,
       removeHiddenElements: src.removeHiddenElements !== false,
       removeAlternativeFonts: src.removeAlternativeFonts !== false,
@@ -120,8 +125,8 @@
       compressHTML: src.compressHTML !== false,
       blockExternalRequests: src.blockExternalRequests !== false,
       insertInfobar: src.insertInfobar !== false,
-      saveToApp: src.saveToApp !== false,
-      downloadInBrowser: src.downloadInBrowser === true,
+      saveToApp: isNativeExport ? true : src.saveToApp !== false,
+      downloadInBrowser: isNativeExport ? false : src.downloadInBrowser === true,
       maxResourceSizeMB: Number.isFinite(maxMB) && maxMB >= 1 && maxMB <= 25 ? maxMB : DEFAULT_OPTIONS.maxResourceSizeMB
     };
   };
@@ -1651,6 +1656,15 @@
       ? new TextEncoder().encode(html).byteLength
       : html.length;
 
+    const rawViewportWidth = Number(
+      (view && view.innerWidth)
+      || (doc.documentElement && doc.documentElement.clientWidth)
+      || 0
+    );
+    const viewportWidth = Number.isFinite(rawViewportWidth) && rawViewportWidth >= 240 && rawViewportWidth <= 4096
+      ? Math.round(rawViewportWidth)
+      : null;
+
     return {
       ok: true,
       html,
@@ -1661,6 +1675,7 @@
       byteLength,
       resourceCount: totalResourcesDone,
       selectionOnly: options.mode === "selection",
+      viewportWidth,
       savedAt: savedDate.toISOString()
     };
   };
@@ -1668,13 +1683,16 @@
   /**
    * Executes an end-to-end save triggered by popup or macOS context menu,
    * showing the subtle in-page progress pill and handling native archiving
-   * and/or browser download.
+   * and/or browser download (including PDF / Long Image handoff to wBlock).
    */
   const runInteractiveSave = async rawOptions => {
     if (activeCapture) {
       return { ok: false, error: "A page save is already in progress." };
     }
     const options = normalizeOptions(rawOptions);
+    const isPdfExport = options.exportFormat === "pdf";
+    const isImageExport = options.exportFormat === "image";
+    const isNativeDocExport = isPdfExport || isImageExport;
     const state = { cancelled: false };
     activeCapture = state;
 
@@ -1689,14 +1707,16 @@
       }
     };
 
-    try {
-      overlay.update(
-        options.mode === "selection"
+    const progressTitle = isPdfExport
+      ? t("singlefile_status_preparing_pdf", "Preparing PDF…")
+      : isImageExport
+        ? t("singlefile_status_preparing_image", "Preparing image…")
+        : options.mode === "selection"
           ? t("singlefile_status_capturing_selection", "Saving selection…")
-          : t("singlefile_status_capturing", "Saving page…"),
-        "",
-        0.08
-      );
+          : t("singlefile_status_capturing", "Saving page…");
+
+    try {
+      overlay.update(progressTitle, "", 0.08);
 
       const result = await captureDocument({
         doc: document,
@@ -1706,13 +1726,7 @@
         onProgress: p => {
           if (state.cancelled) return;
           const detail = p.total > 0 ? `${p.done} / ${p.total}` : "";
-          overlay.update(
-            options.mode === "selection"
-              ? t("singlefile_status_capturing_selection", "Saving selection…")
-              : t("singlefile_status_capturing", "Saving page…"),
-            detail,
-            p.fraction
-          );
+          overlay.update(progressTitle, detail, p.fraction);
           if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function") {
             browser.runtime.sendMessage({
               action: "wblock:singlefile:progress",
@@ -1737,12 +1751,14 @@
           byteLength: result.byteLength,
           resourceCount: result.resourceCount,
           selectionOnly: result.selectionOnly,
+          viewportWidth: result.viewportWidth,
+          exportFormat: isNativeDocExport ? options.exportFormat : undefined,
           savedAt: result.savedAt
         }).catch(() => null);
       }
 
       const savedToApp = Boolean(nativeResult && nativeResult.ok);
-      const shouldAutoDownload = options.downloadInBrowser || !savedToApp;
+      const shouldAutoDownload = !isNativeDocExport && (options.downloadInBrowser || !savedToApp);
       if (shouldAutoDownload) {
         try {
           triggerBrowserDownload(result.html, result.filename);
@@ -1751,25 +1767,36 @@
         }
       }
 
+      const openInWBlock = () => {
+        if (!nativeResult || !nativeResult.appUrl) return;
+        browser.runtime.sendMessage({
+          action: "wblock:singlefile:openSavedPages",
+          pageId: nativeResult.pageId || "",
+          exportFormat: isNativeDocExport ? options.exportFormat : undefined
+        }).then(resp => {
+          if (!resp || resp.opened !== true) {
+            window.location.href = nativeResult.appUrl;
+          }
+        }).catch(() => {
+          window.location.href = nativeResult.appUrl;
+        });
+      };
+
+      if (savedToApp && isNativeDocExport) {
+        openInWBlock();
+      }
+
       const buttons = [];
       if (savedToApp) {
+        const openLabel = isPdfExport
+          ? t("singlefile_action_export_pdf", "Export PDF in wBlock")
+          : isImageExport
+            ? t("singlefile_action_export_image", "Export Image in wBlock")
+            : t("singlefile_action_open_app", "Open in wBlock");
         buttons.push({
-          label: t("singlefile_action_open_app", "Open in wBlock"),
+          label: openLabel,
           primary: true,
-          onClick: () => {
-            if (nativeResult.appUrl) {
-              browser.runtime.sendMessage({
-                action: "wblock:singlefile:openSavedPages",
-                pageId: nativeResult.pageId || ""
-              }).then(resp => {
-                if (!resp || resp.opened !== true) {
-                  window.location.href = nativeResult.appUrl;
-                }
-              }).catch(() => {
-                window.location.href = nativeResult.appUrl;
-              });
-            }
-          }
+          onClick: openInWBlock
         });
       }
       buttons.push({
@@ -1789,10 +1816,16 @@
         });
       }
 
+      const doneTitle = savedToApp
+        ? (isPdfExport
+          ? t("singlefile_status_ready_pdf", "Ready to export PDF")
+          : isImageExport
+            ? t("singlefile_status_ready_image", "Ready to export image")
+            : t("singlefile_status_saved_to_app", "Saved to wBlock"))
+        : t("singlefile_status_saved", "Page saved");
+
       overlay.showDone({
-        title: savedToApp
-          ? t("singlefile_status_saved_to_app", "Saved to wBlock")
-          : t("singlefile_status_saved", "Page saved"),
+        title: doneTitle,
         detail: `${formatByteSize(result.byteLength)} · ${result.resourceCount} ${t("singlefile_resources_unit", "resources")}`,
         buttons,
         autoDismissMs: 12000
@@ -1805,6 +1838,8 @@
         byteLength: result.byteLength,
         resourceCount: result.resourceCount,
         selectionOnly: result.selectionOnly,
+        viewportWidth: result.viewportWidth,
+        exportFormat: options.exportFormat,
         savedToApp,
         pageId: nativeResult && nativeResult.pageId ? nativeResult.pageId : null,
         appUrl: nativeResult && nativeResult.appUrl ? nativeResult.appUrl : null

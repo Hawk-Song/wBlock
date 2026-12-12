@@ -52,6 +52,8 @@ struct SavedPagesEmptyStateCard: View {
 struct SavedPageRowCard: View {
     let page: SavedPageItem
     let onOpen: () -> Void
+    let onExportPDF: () -> Void
+    let onExportImage: () -> Void
     let onExport: () -> Void
     let onShare: () -> Void
     let onOpenOriginalURL: () -> Void
@@ -116,6 +118,13 @@ struct SavedPageRowCard: View {
                     Button(action: onOpen) {
                         Label("Read Offline", systemImage: "doc.text.magnifyingglass")
                     }
+                    Button(action: onExportPDF) {
+                        Label("Export as PDF…", systemImage: "doc.richtext")
+                    }
+                    Button(action: onExportImage) {
+                        Label("Export as Image…", systemImage: "photo")
+                    }
+                    Divider()
                     Button(action: onExport) {
                         #if os(macOS)
                         Label("Save HTML Copy…", systemImage: "square.and.arrow.down")
@@ -160,8 +169,15 @@ struct SavedPageRowCard: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
-                Button(action: onExport) {
-                    Label("Export .html", systemImage: "square.and.arrow.down")
+                Button(action: onExportPDF) {
+                    Label("PDF", systemImage: "doc.richtext")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button(action: onExportImage) {
+                    Label("Image", systemImage: "photo")
                         .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)

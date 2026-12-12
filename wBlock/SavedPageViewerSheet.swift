@@ -21,6 +21,7 @@ struct SavedPageViewerSheet: View {
     @Environment(\.openURL) private var openURL
     @State private var isLoading = true
     @State private var pendingExternalURL: URL?
+    @State private var showingExportSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,6 +44,9 @@ struct SavedPageViewerSheet: View {
         #if os(macOS)
         .frame(minWidth: 680, idealWidth: 920, minHeight: 500, idealHeight: 680)
         #endif
+        .sheet(isPresented: $showingExportSheet) {
+            SavedPageExportSheet(page: page, fileURL: fileURL, initialFormat: .pdf)
+        }
         .alert("Open External Link?", isPresented: Binding(
             get: { pendingExternalURL != nil },
             set: { if !$0 { pendingExternalURL = nil } }
@@ -86,6 +90,15 @@ struct SavedPageViewerSheet: View {
                 .help("Open Original URL")
                 .accessibilityLabel("Open Original URL")
             }
+
+            Button {
+                showingExportSheet = true
+            } label: {
+                Image(systemName: "doc.viewfinder")
+            }
+            .buttonStyle(.plain)
+            .help("Export PDF / Image")
+            .accessibilityLabel("Export PDF / Image")
 
             Button(action: onExport) {
                 Image(systemName: "square.and.arrow.down")
