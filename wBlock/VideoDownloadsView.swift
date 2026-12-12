@@ -25,15 +25,20 @@ struct VideoDownloadsView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case library
         case queue
+        case pages
 
         var id: String { rawValue }
     }
 
     @ObservedObject var downloadManager: VideoDownloadManager
+    @ObservedObject var savedPageManager: SavedPageManager = .shared
     var openQueueToken: Int = 0
+    var openPagesToken: Int = 0
+    @Binding var pendingSavedPageID: UUID?
     var searchRequest: Int = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
     @State private var selectedSegment: Segment = .library
     @State private var selectedFolderID: UUID? = nil
     @State private var searchText = ""
@@ -43,13 +48,18 @@ struct VideoDownloadsView: View {
     @State private var showingNewFolderSheet = false
     @State private var newFolderName = ""
     @State private var showingSettingsSheet = false
+    @State private var showingImportHTMLPicker = false
 
     @State private var playingItem: VideoDownloadItem?
+    @State private var viewingPage: SavedPageItem?
     @State private var renamingItem: VideoDownloadItem?
     @State private var renameItemText = ""
+    @State private var renamingPage: SavedPageItem?
+    @State private var renamePageText = ""
     @State private var renamingFolder: VideoFolder?
     @State private var renameFolderText = ""
     @State private var pendingDeleteItem: VideoDownloadItem?
+    @State private var pendingDeletePage: SavedPageItem?
     @State private var pendingDeleteFolder: VideoFolder?
 
     @State private var feedbackTitle = ""
@@ -66,6 +76,8 @@ struct VideoDownloadsView: View {
             return downloadManager.completedItems
         case .queue:
             return downloadManager.queueItems
+        case .pages:
+            return []
         }
     }
 
@@ -83,6 +95,16 @@ struct VideoDownloadsView: View {
         }
     }
 
+    private var filteredPages: [SavedPageItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return savedPageManager.pages }
+        return savedPageManager.pages.filter { page in
+            page.title.lowercased().contains(query)
+                || page.displayHost.lowercased().contains(query)
+                || page.sourceURL.lowercased().contains(query)
+        }
+    }
+
     private var completedCount: Int {
         downloadManager.completedItems.count
     }
@@ -91,71 +113,157 @@ struct VideoDownloadsView: View {
         downloadManager.queueItems.count
     }
 
+    private var savedPagesCount: Int {
+        savedPageManager.pages.count
+    }
+
     var body: some View {
+        mainScrollContent
+            .readableIPadContentWidth()
+            #if os(iOS)
+            .topScrollEdgeEffectCompat()
+            .navigationTitle("Downloads")
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { downloadsToolbar }
+            .onAppear { handleAppear() }
+            .onChangeCompat(of: openQueueToken) { _, newValue in
+                guard newValue > 0 else { return }
+                selectedSegment = .queue
+            }
+            .onChangeCompat(of: openPagesToken) { _, newValue in
+                guard newValue > 0 else { return }
+                savedPageManager.reloadFromDisk()
+                selectedSegment = .pages
+                openPendingSavedPageIfNeeded()
+            }
+            .onChangeCompat(of: pendingSavedPageID) { _, newID in
+                guard newID != nil else { return }
+                savedPageManager.reloadFromDisk()
+                selectedSegment = .pages
+                openPendingSavedPageIfNeeded()
+            }
+            .onChangeCompat(of: searchRequest) { _, newValue in
+                guard newValue > 0 else { return }
+                isSearchFocused = true
+            }
+            .modifier(videoSheetsModifier)
+            .modifier(savedPageSheetsModifier)
+    }
+
+    private var mainScrollContent: some View {
         ScrollView {
             LazyVStack(spacing: 14) {
                 headerControls
-                folderStrip
-                if filteredItems.isEmpty {
-                    emptyStateCard
+                if selectedSegment == .pages {
+                    pagesListContent
                 } else {
-                    LazyVStack(spacing: 10) {
-                        ForEach(filteredItems) { item in
-                            if selectedSegment == .library {
-                                VideoLibraryRowCard(
-                                    item: item,
-                                    fileURL: downloadManager.fileURL(for: item),
-                                    folderName: downloadManager.folderName(for: item.folderID),
-                                    showFolderBadge: selectedFolderID == nil,
-                                    folders: downloadManager.folders,
-                                    onPlay: { playingItem = item },
-                                    onExportToFiles: { exportToFiles(item) },
-                                    onRevealOrSavePhotos: { secondaryExportAction(item) },
-                                    onShare: { shareItem(item) },
-                                    onMoveToFolder: { folderID in
-                                        downloadManager.moveItem(id: item.id, toFolderID: folderID)
-                                    },
-                                    onRename: {
-                                        renameItemText = item.title
-                                        renamingItem = item
-                                    },
-                                    onCopySourceURL: { copyText(item.downloadURL) },
-                                    onDelete: { pendingDeleteItem = item }
-                                )
-                            } else {
-                                VideoQueueRowCard(
-                                    item: item,
-                                    folderName: downloadManager.folderName(for: item.folderID),
-                                    folders: downloadManager.folders,
-                                    onPause: { downloadManager.pause(id: item.id) },
-                                    onResume: { downloadManager.resume(id: item.id) },
-                                    onRetry: { downloadManager.retry(id: item.id) },
-                                    onMoveToFolder: { folderID in
-                                        downloadManager.moveItem(id: item.id, toFolderID: folderID)
-                                    },
-                                    onRename: {
-                                        renameItemText = item.title
-                                        renamingItem = item
-                                    },
-                                    onCopySourceURL: { copyText(item.downloadURL) },
-                                    onDelete: { pendingDeleteItem = item }
-                                )
-                            }
-                        }
-                    }
+                    folderStrip
+                    videosListContent
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 24)
         }
-        .readableIPadContentWidth()
-        #if os(iOS)
-        .topScrollEdgeEffectCompat()
-        .navigationTitle("Downloads")
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
+    }
+
+    @ViewBuilder
+    private var videosListContent: some View {
+        if filteredItems.isEmpty {
+            emptyStateCard
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(filteredItems) { item in
+                    if selectedSegment == .library {
+                        VideoLibraryRowCard(
+                            item: item,
+                            fileURL: downloadManager.fileURL(for: item),
+                            folderName: downloadManager.folderName(for: item.folderID),
+                            showFolderBadge: selectedFolderID == nil,
+                            folders: downloadManager.folders,
+                            onPlay: { playingItem = item },
+                            onExportToFiles: { exportToFiles(item) },
+                            onRevealOrSavePhotos: { secondaryExportAction(item) },
+                            onShare: { shareItem(item) },
+                            onMoveToFolder: { folderID in
+                                downloadManager.moveItem(id: item.id, toFolderID: folderID)
+                            },
+                            onRename: {
+                                renameItemText = item.title
+                                renamingItem = item
+                            },
+                            onCopySourceURL: { copyText(item.downloadURL) },
+                            onDelete: { pendingDeleteItem = item }
+                        )
+                    } else {
+                        VideoQueueRowCard(
+                            item: item,
+                            folderName: downloadManager.folderName(for: item.folderID),
+                            folders: downloadManager.folders,
+                            onPause: { downloadManager.pause(id: item.id) },
+                            onResume: { downloadManager.resume(id: item.id) },
+                            onRetry: { downloadManager.retry(id: item.id) },
+                            onMoveToFolder: { folderID in
+                                downloadManager.moveItem(id: item.id, toFolderID: folderID)
+                            },
+                            onRename: {
+                                renameItemText = item.title
+                                renamingItem = item
+                            },
+                            onCopySourceURL: { copyText(item.downloadURL) },
+                            onDelete: { pendingDeleteItem = item }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pagesListContent: some View {
+        if filteredPages.isEmpty {
+            SavedPagesEmptyStateCard(
+                hasSearchQuery: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                onImportHTML: { showingImportHTMLPicker = true }
+            )
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(filteredPages) { page in
+                    SavedPageRowCard(
+                        page: page,
+                        onOpen: { viewingPage = page },
+                        onExport: { exportSavedPage(page) },
+                        onShare: { shareSavedPage(page) },
+                        onOpenOriginalURL: {
+                            if let url = VideoDownloadURLValidator.validatedHTTPURL(from: page.sourceURL) {
+                                openURL(url)
+                            }
+                        },
+                        onCopyOriginalURL: { copyText(page.sourceURL) },
+                        onRename: {
+                            renamePageText = page.title
+                            renamingPage = page
+                        },
+                        onDelete: { pendingDeletePage = page }
+                    )
+                }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var downloadsToolbar: some ToolbarContent {
+        if selectedSegment == .pages {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingImportHTMLPicker = true
+                } label: {
+                    Label("Import HTML Archive", systemImage: "square.and.arrow.down")
+                }
+                .help("Import HTML Archive")
+            }
+        } else {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     showingAddSheet = true
@@ -173,119 +281,85 @@ struct VideoDownloadsView: View {
                 }
                 .help("New Folder")
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingSettingsSheet = true
-                } label: {
-                    Label("Downloader Settings", systemImage: "slider.horizontal.3")
-                }
-                .help("Downloader Settings")
-            }
         }
-        .onAppear {
-            let consumed = downloadManager.consumePendingExtensionDownloads()
-            if !consumed.isEmpty || (completedCount == 0 && queueCount > 0) {
-                selectedSegment = .queue
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                showingSettingsSheet = true
+            } label: {
+                Label("Downloader Settings", systemImage: "slider.horizontal.3")
             }
+            .help("Downloader Settings")
         }
-        .onChangeCompat(of: openQueueToken) { _, newValue in
-            guard newValue > 0 else { return }
+    }
+
+    private func handleAppear() {
+        let consumed = downloadManager.consumePendingExtensionDownloads()
+        savedPageManager.reloadFromDisk()
+        if pendingSavedPageID != nil {
+            selectedSegment = .pages
+            openPendingSavedPageIfNeeded()
+        } else if !consumed.isEmpty || (completedCount == 0 && queueCount > 0 && selectedSegment != .pages) {
             selectedSegment = .queue
         }
-        .onChangeCompat(of: searchRequest) { _, newValue in
-            guard newValue > 0 else { return }
-            isSearchFocused = true
+    }
+
+    private func openPendingSavedPageIfNeeded() {
+        guard let targetID = pendingSavedPageID else { return }
+        pendingSavedPageID = nil
+        if let found = savedPageManager.page(withID: targetID) {
+            viewingPage = found
         }
-        .sheet(isPresented: $showingAddSheet) {
-            AddVideoDownloadSheet(downloadManager: downloadManager)
-        }
-        .sheet(isPresented: $showingNewFolderSheet) {
-            FolderNameSheet(
-                title: "New Folder",
-                submitTitle: "Create",
-                name: $newFolderName,
-                onCancel: { showingNewFolderSheet = false },
-                onSubmit: {
-                    if let created = downloadManager.createFolder(name: newFolderName) {
-                        selectedFolderID = created.id
-                    }
-                    showingNewFolderSheet = false
-                }
-            )
-        }
-        .sheet(item: $renamingFolder) { folder in
-            FolderNameSheet(
-                title: "Rename Folder",
-                submitTitle: "Save",
-                name: $renameFolderText,
-                onCancel: { renamingFolder = nil },
-                onSubmit: {
-                    downloadManager.renameFolder(id: folder.id, newName: renameFolderText)
-                    renamingFolder = nil
-                }
-            )
-        }
-        .sheet(item: $renamingItem) { item in
-            FolderNameSheet(
-                title: "Rename Video",
-                submitTitle: "Save",
-                name: $renameItemText,
-                onCancel: { renamingItem = nil },
-                onSubmit: {
-                    downloadManager.renameItem(id: item.id, newTitle: renameItemText)
-                    renamingItem = nil
-                }
-            )
-        }
-        .sheet(item: $playingItem) { item in
-            VideoPlayerSheet(item: item, fileURL: downloadManager.fileURL(for: item))
-        }
-        .sheet(isPresented: $showingSettingsSheet) {
-            VideoDownloaderSettingsSheet(downloadManager: downloadManager)
-        }
+    }
+
+    private var videoSheetsModifier: VideoSheetsPresentationModifier {
+        VideoSheetsPresentationModifier(
+            downloadManager: downloadManager,
+            savedPageManager: savedPageManager,
+            selectedFolderID: $selectedFolderID,
+            showingAddSheet: $showingAddSheet,
+            showingNewFolderSheet: $showingNewFolderSheet,
+            newFolderName: $newFolderName,
+            showingSettingsSheet: $showingSettingsSheet,
+            playingItem: $playingItem,
+            renamingItem: $renamingItem,
+            renameItemText: $renameItemText,
+            renamingFolder: $renamingFolder,
+            renameFolderText: $renameFolderText,
+            pendingDeleteItem: $pendingDeleteItem,
+            pendingDeleteFolder: $pendingDeleteFolder,
+            feedbackTitle: feedbackTitle,
+            feedbackMessage: $feedbackMessage
+        )
+    }
+
+    private var savedPageSheetsModifier: SavedPageSheetsPresentationModifier {
         #if os(iOS)
-        .sheet(item: $exportingFile) { exportURL in
-            DocumentExportPicker(fileURL: exportURL.url)
-        }
-        .sheet(item: $sharingFile) { shareURL in
-            ActivityShareSheet(activityItems: [shareURL.url])
-        }
+        SavedPageSheetsPresentationModifier(
+            savedPageManager: savedPageManager,
+            viewingPage: $viewingPage,
+            renamingPage: $renamingPage,
+            renamePageText: $renamePageText,
+            pendingDeletePage: $pendingDeletePage,
+            showingImportHTMLPicker: $showingImportHTMLPicker,
+            onExportPage: { exportSavedPage($0) },
+            onSharePage: { shareSavedPage($0) },
+            onImportResult: { handleHTMLImportResult($0) },
+            exportingFile: $exportingFile,
+            sharingFile: $sharingFile
+        )
+        #else
+        SavedPageSheetsPresentationModifier(
+            savedPageManager: savedPageManager,
+            viewingPage: $viewingPage,
+            renamingPage: $renamingPage,
+            renamePageText: $renamePageText,
+            pendingDeletePage: $pendingDeletePage,
+            showingImportHTMLPicker: $showingImportHTMLPicker,
+            onExportPage: { exportSavedPage($0) },
+            onSharePage: { shareSavedPage($0) },
+            onImportResult: { handleHTMLImportResult($0) }
+        )
         #endif
-        .alert("Delete Video?", isPresented: Binding(
-            get: { pendingDeleteItem != nil },
-            set: { if !$0 { pendingDeleteItem = nil } }
-        ), presenting: pendingDeleteItem) { item in
-            Button("Cancel", role: .cancel) { pendingDeleteItem = nil }
-            Button("Delete", role: .destructive) {
-                downloadManager.delete(id: item.id)
-                pendingDeleteItem = nil
-            }
-        } message: { item in
-            Text(item.title)
-        }
-        .alert("Delete Folder?", isPresented: Binding(
-            get: { pendingDeleteFolder != nil },
-            set: { if !$0 { pendingDeleteFolder = nil } }
-        ), presenting: pendingDeleteFolder) { folder in
-            Button("Cancel", role: .cancel) { pendingDeleteFolder = nil }
-            Button("Delete", role: .destructive) {
-                if selectedFolderID == folder.id {
-                    selectedFolderID = nil
-                }
-                downloadManager.deleteFolder(id: folder.id)
-                pendingDeleteFolder = nil
-            }
-        } message: { _ in
-            Text("Videos inside this folder will be moved to Downloads.")
-        }
-        .alert(feedbackTitle, isPresented: Binding(
-            get: { feedbackMessage != nil },
-            set: { if !$0 { feedbackMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { feedbackMessage = nil }
-        } message: {
-            Text(feedbackMessage ?? "")
-        }
     }
 
     // MARK: - Header Controls
@@ -295,6 +369,7 @@ struct VideoDownloadsView: View {
             Picker("Section", selection: $selectedSegment) {
                 Text(libraryTabTitle).tag(Segment.library)
                 Text(queueTabTitle).tag(Segment.queue)
+                Text(pagesTabTitle).tag(Segment.pages)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -305,7 +380,7 @@ struct VideoDownloadsView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
 
-                TextField("Search downloads", text: $searchText)
+                TextField(selectedSegment == .pages ? "Search saved pages" : "Search downloads", text: $searchText)
                     .textFieldStyle(.plain)
                     .focused($isSearchFocused)
                     .disableAutocorrection(true)
@@ -341,6 +416,11 @@ struct VideoDownloadsView: View {
     private var queueTabTitle: String {
         let base = String(localized: "Queue")
         return queueCount > 0 ? "\(base) (\(queueCount))" : base
+    }
+
+    private var pagesTabTitle: String {
+        let base = String(localized: "Pages")
+        return savedPagesCount > 0 ? "\(base) (\(savedPagesCount))" : base
     }
 
     // MARK: - Folder Strip
@@ -545,6 +625,68 @@ struct VideoDownloadsView: View {
             picker.show(relativeTo: rect, of: contentView, preferredEdge: .minY)
         }
         #endif
+    }
+
+    private func exportSavedPage(_ page: SavedPageItem) {
+        guard let sourceURL = savedPageManager.fileURL(for: page) else {
+            feedbackTitle = String(localized: "Export Failed")
+            feedbackMessage = String(localized: "The saved HTML archive could not be found.")
+            return
+        }
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = page.fileName
+        panel.allowedContentTypes = [.html]
+        panel.canCreateDirectories = true
+        panel.begin { response in
+            guard response == .OK, let destination = panel.url else { return }
+            Task { @MainActor in
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try Self.copyExportedFile(from: sourceURL, to: destination)
+                    }.value
+                    feedbackTitle = String(localized: "Exported")
+                    feedbackMessage = destination.lastPathComponent
+                } catch {
+                    feedbackTitle = String(localized: "Export Failed")
+                    feedbackMessage = error.localizedDescription
+                }
+            }
+        }
+        #elseif os(iOS)
+        exportingFile = IdentifiableExportURL(url: sourceURL)
+        #endif
+    }
+
+    private func shareSavedPage(_ page: SavedPageItem) {
+        guard let sourceURL = savedPageManager.fileURL(for: page) else { return }
+        #if os(iOS)
+        sharingFile = IdentifiableExportURL(url: sourceURL)
+        #elseif os(macOS)
+        if let contentView = NSApp.keyWindow?.contentView {
+            let picker = NSSharingServicePicker(items: [sourceURL])
+            let rect = NSRect(x: contentView.bounds.midX, y: contentView.bounds.midY, width: 1, height: 1)
+            picker.show(relativeTo: rect, of: contentView, preferredEdge: .minY)
+        }
+        #endif
+    }
+
+    private func handleHTMLImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            do {
+                let imported = try savedPageManager.importHTMLFile(from: url)
+                selectedSegment = .pages
+                viewingPage = imported
+            } catch {
+                feedbackTitle = String(localized: "Import Failed")
+                feedbackMessage = error.localizedDescription
+            }
+        case .failure(let error):
+            feedbackTitle = String(localized: "Import Failed")
+            feedbackMessage = error.localizedDescription
+        }
     }
 
     #if os(iOS)
@@ -1153,6 +1295,7 @@ private struct FolderNameSheet: View {
 
 private struct VideoDownloaderSettingsSheet: View {
     @ObservedObject var downloadManager: VideoDownloadManager
+    @ObservedObject var savedPageManager: SavedPageManager
     @Environment(\.dismiss) private var dismiss
 
     private var totalStorageBytes: Int64 {
@@ -1176,7 +1319,7 @@ private struct VideoDownloaderSettingsSheet: View {
             SheetHeader(title: "Downloader Settings") { dismiss() }
             settingsForm
         }
-        .macSheetSize(width: 440, idealHeight: 340, minHeight: 280)
+        .macSheetSize(width: 440, idealHeight: 420, minHeight: 320)
         #endif
     }
 
@@ -1219,10 +1362,194 @@ private struct VideoDownloaderSettingsSheet: View {
                     "Storage Used",
                     value: ByteCountFormatter.string(fromByteCount: totalStorageBytes, countStyle: .file)
                 )
+                CompatibleLabeledContent(
+                    "Saved Web Pages",
+                    value: "\(savedPageManager.pages.count)"
+                )
+                CompatibleLabeledContent(
+                    "Web Archive Storage",
+                    value: ByteCountFormatter.string(fromByteCount: savedPageManager.totalStorageBytes, countStyle: .file)
+                )
             } header: {
                 Text("Storage")
             }
         }
+    }
+}
+
+private struct VideoSheetsPresentationModifier: ViewModifier {
+    @ObservedObject var downloadManager: VideoDownloadManager
+    @ObservedObject var savedPageManager: SavedPageManager
+    @Binding var selectedFolderID: UUID?
+    @Binding var showingAddSheet: Bool
+    @Binding var showingNewFolderSheet: Bool
+    @Binding var newFolderName: String
+    @Binding var showingSettingsSheet: Bool
+    @Binding var playingItem: VideoDownloadItem?
+    @Binding var renamingItem: VideoDownloadItem?
+    @Binding var renameItemText: String
+    @Binding var renamingFolder: VideoFolder?
+    @Binding var renameFolderText: String
+    @Binding var pendingDeleteItem: VideoDownloadItem?
+    @Binding var pendingDeleteFolder: VideoFolder?
+    let feedbackTitle: String
+    @Binding var feedbackMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $showingAddSheet) {
+                AddVideoDownloadSheet(downloadManager: downloadManager)
+            }
+            .sheet(isPresented: $showingNewFolderSheet) {
+                FolderNameSheet(
+                    title: "New Folder",
+                    submitTitle: "Create",
+                    name: $newFolderName,
+                    onCancel: { showingNewFolderSheet = false },
+                    onSubmit: {
+                        if let created = downloadManager.createFolder(name: newFolderName) {
+                            selectedFolderID = created.id
+                        }
+                        showingNewFolderSheet = false
+                    }
+                )
+            }
+            .sheet(item: $renamingFolder) { folder in
+                FolderNameSheet(
+                    title: "Rename Folder",
+                    submitTitle: "Save",
+                    name: $renameFolderText,
+                    onCancel: { renamingFolder = nil },
+                    onSubmit: {
+                        downloadManager.renameFolder(id: folder.id, newName: renameFolderText)
+                        renamingFolder = nil
+                    }
+                )
+            }
+            .sheet(item: $renamingItem) { item in
+                FolderNameSheet(
+                    title: "Rename Video",
+                    submitTitle: "Save",
+                    name: $renameItemText,
+                    onCancel: { renamingItem = nil },
+                    onSubmit: {
+                        downloadManager.renameItem(id: item.id, newTitle: renameItemText)
+                        renamingItem = nil
+                    }
+                )
+            }
+            .sheet(item: $playingItem) { item in
+                VideoPlayerSheet(item: item, fileURL: downloadManager.fileURL(for: item))
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                VideoDownloaderSettingsSheet(
+                    downloadManager: downloadManager,
+                    savedPageManager: savedPageManager
+                )
+            }
+            .alert("Delete Video?", isPresented: Binding(
+                get: { pendingDeleteItem != nil },
+                set: { if !$0 { pendingDeleteItem = nil } }
+            ), presenting: pendingDeleteItem) { item in
+                Button("Cancel", role: .cancel) { pendingDeleteItem = nil }
+                Button("Delete", role: .destructive) {
+                    downloadManager.delete(id: item.id)
+                    pendingDeleteItem = nil
+                }
+            } message: { item in
+                Text(item.title)
+            }
+            .alert("Delete Folder?", isPresented: Binding(
+                get: { pendingDeleteFolder != nil },
+                set: { if !$0 { pendingDeleteFolder = nil } }
+            ), presenting: pendingDeleteFolder) { folder in
+                Button("Cancel", role: .cancel) { pendingDeleteFolder = nil }
+                Button("Delete", role: .destructive) {
+                    if selectedFolderID == folder.id {
+                        selectedFolderID = nil
+                    }
+                    downloadManager.deleteFolder(id: folder.id)
+                    pendingDeleteFolder = nil
+                }
+            } message: { _ in
+                Text("Videos inside this folder will be moved to Downloads.")
+            }
+            .alert(feedbackTitle, isPresented: Binding(
+                get: { feedbackMessage != nil },
+                set: { if !$0 { feedbackMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) { feedbackMessage = nil }
+            } message: {
+                Text(feedbackMessage ?? "")
+            }
+    }
+}
+
+private struct SavedPageSheetsPresentationModifier: ViewModifier {
+    @ObservedObject var savedPageManager: SavedPageManager
+    @Binding var viewingPage: SavedPageItem?
+    @Binding var renamingPage: SavedPageItem?
+    @Binding var renamePageText: String
+    @Binding var pendingDeletePage: SavedPageItem?
+    @Binding var showingImportHTMLPicker: Bool
+    let onExportPage: (SavedPageItem) -> Void
+    let onSharePage: (SavedPageItem) -> Void
+    let onImportResult: (Result<[URL], Error>) -> Void
+    #if os(iOS)
+    @Binding var exportingFile: IdentifiableExportURL?
+    @Binding var sharingFile: IdentifiableExportURL?
+    #endif
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $viewingPage) { page in
+                if let fileURL = savedPageManager.fileURL(for: page) {
+                    SavedPageViewerSheet(
+                        page: page,
+                        fileURL: fileURL,
+                        onExport: { onExportPage(page) },
+                        onShare: { onSharePage(page) }
+                    )
+                }
+            }
+            .sheet(item: $renamingPage) { page in
+                FolderNameSheet(
+                    title: "Rename Saved Page",
+                    submitTitle: "Save",
+                    name: $renamePageText,
+                    onCancel: { renamingPage = nil },
+                    onSubmit: {
+                        savedPageManager.rename(id: page.id, newTitle: renamePageText)
+                        renamingPage = nil
+                    }
+                )
+            }
+            .fileImporter(
+                isPresented: $showingImportHTMLPicker,
+                allowedContentTypes: [.html],
+                allowsMultipleSelection: false,
+                onCompletion: onImportResult
+            )
+            #if os(iOS)
+            .sheet(item: $exportingFile) { exportURL in
+                DocumentExportPicker(fileURL: exportURL.url)
+            }
+            .sheet(item: $sharingFile) { shareURL in
+                ActivityShareSheet(activityItems: [shareURL.url])
+            }
+            #endif
+            .alert("Delete Saved Page?", isPresented: Binding(
+                get: { pendingDeletePage != nil },
+                set: { if !$0 { pendingDeletePage = nil } }
+            ), presenting: pendingDeletePage) { page in
+                Button("Cancel", role: .cancel) { pendingDeletePage = nil }
+                Button("Delete", role: .destructive) {
+                    savedPageManager.delete(id: page.id)
+                    pendingDeletePage = nil
+                }
+            } message: { page in
+                Text(page.title)
+            }
     }
 }
 
@@ -1256,6 +1583,8 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
 struct VideoDownloadsEventBridge: ViewModifier {
     let tabSelection: AppTabSelection
     @Binding var downloadsOpenQueueToken: Int
+    @Binding var downloadsOpenPagesToken: Int
+    @Binding var pendingSavedPageID: UUID?
     @Binding var activeVideoDownloadCount: Int
 
     func body(content: Content) -> some View {
@@ -1265,6 +1594,12 @@ struct VideoDownloadsEventBridge: ViewModifier {
                 if (note.object as? Bool) == true {
                     downloadsOpenQueueToken += 1
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSavedPagesRequest)) { note in
+                tabSelection.value = 3
+                SavedPageManager.shared.reloadFromDisk()
+                pendingSavedPageID = note.object as? UUID
+                downloadsOpenPagesToken += 1
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockDownloadVideoRequest)) { note in
                 if let request = note.object as? VideoDownloadRequest {

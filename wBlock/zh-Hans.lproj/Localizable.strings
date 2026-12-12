@@ -1408,3 +1408,27 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Storage" = "存储空间";
 "Downloaded Videos" = "已下载视频";
 "Storage Used" = "占用空间";
+"Pages" = "网页存档";
+"Search saved pages" = "搜索已保存网页";
+"Import HTML Archive" = "导入 HTML 存档";
+"No Matching Pages" = "没有匹配的网页存档";
+"No Saved Pages Yet" = "还没有保存的网页";
+"Try a different search term." = "试试其他搜索关键词。";
+"Open any webpage in Safari, tap the wBlock extension icon, and choose Save Page (SingleFile) to archive a complete offline .html copy." = "在 Safari 打开任意网页，点击 wBlock 扩展图标并选择「保存网页 (SingleFile)」，即可离线存档为单个 .html 文件。";
+"Read Offline" = "离线阅读";
+"Export .html" = "导出 .html";
+"Export HTML" = "导出 HTML";
+"Save HTML Copy…" = "导出 HTML 副本…";
+"Share HTML" = "分享 HTML";
+"Open Original URL" = "打开原始链接";
+"Copy Original URL" = "复制原始链接";
+"Rename Saved Page" = "重命名网页存档";
+"Delete Saved Page?" = "删除网页存档？";
+"Saved Web Pages" = "已保存网页";
+"Web Archive Storage" = "网页存档占用";
+"Offline" = "离线";
+"Selection" = "选中片段";
+"Open External Link?" = "打开外部链接？";
+"Open in Safari" = "在 Safari 中打开";
+"The saved HTML archive could not be found." = "未找到已保存的 HTML 存档文件。";
+

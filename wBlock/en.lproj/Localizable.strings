@@ -1417,3 +1417,27 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Storage" = "Storage";
 "Downloaded Videos" = "Downloaded Videos";
 "Storage Used" = "Storage Used";
+"Pages" = "Pages";
+"Search saved pages" = "Search saved pages";
+"Import HTML Archive" = "Import HTML Archive";
+"No Matching Pages" = "No Matching Pages";
+"No Saved Pages Yet" = "No Saved Pages Yet";
+"Try a different search term." = "Try a different search term.";
+"Open any webpage in Safari, tap the wBlock extension icon, and choose Save Page (SingleFile) to archive a complete offline .html copy." = "Open any webpage in Safari, tap the wBlock extension icon, and choose Save Page (SingleFile) to archive a complete offline .html copy.";
+"Read Offline" = "Read Offline";
+"Export .html" = "Export .html";
+"Export HTML" = "Export HTML";
+"Save HTML Copy…" = "Save HTML Copy…";
+"Share HTML" = "Share HTML";
+"Open Original URL" = "Open Original URL";
+"Copy Original URL" = "Copy Original URL";
+"Rename Saved Page" = "Rename Saved Page";
+"Delete Saved Page?" = "Delete Saved Page?";
+"Saved Web Pages" = "Saved Web Pages";
+"Web Archive Storage" = "Web Archive Storage";
+"Offline" = "Offline";
+"Selection" = "Selection";
+"Open External Link?" = "Open External Link?";
+"Open in Safari" = "Open in Safari";
+"The saved HTML archive could not be found." = "The saved HTML archive could not be found.";
+

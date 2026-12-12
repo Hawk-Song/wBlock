@@ -388,5 +388,126 @@
   "popup_error_video_download": {
     "message": "傳送影片至 wBlock 下載失敗。",
     "description": "Error shown when handing off a video download to wBlock fails."
+  },
+  "context_menu_singlefile_save_page": {
+    "message": "儲存完整網頁 (SingleFile)",
+    "description": "macOS Safari context menu item to archive the entire page as a single HTML file."
+  },
+  "context_menu_singlefile_save_selection": {
+    "message": "儲存選取內容 (SingleFile)",
+    "description": "macOS Safari context menu item to archive the selected content as a single HTML file."
+  },
+  "popup_singlefile_title": {
+    "message": "網頁封存 (SingleFile)",
+    "description": "Popup section title for SingleFile offline web page archiving."
+  },
+  "popup_singlefile_save_page": {
+    "message": "儲存網頁",
+    "description": "Primary button to save the complete webpage as a single HTML file."
+  },
+  "popup_singlefile_save_selection": {
+    "message": "儲存選取",
+    "description": "Secondary button to save only the currently selected portion of the webpage."
+  },
+  "popup_singlefile_options": {
+    "message": "封存選項",
+    "description": "Disclosure button for SingleFile archiving options."
+  },
+  "popup_singlefile_opt_save_app": {
+    "message": "儲存至 wBlock 離線庫",
+    "description": "Option toggle to archive saved pages into the wBlock native offline library."
+  },
+  "popup_singlefile_opt_browser_dl": {
+    "message": "同時在 Safari 下載 .html",
+    "description": "Option toggle to also download the single HTML file directly in Safari."
+  },
+  "popup_singlefile_opt_remove_scripts": {
+    "message": "移除指令碼並封鎖外部連線",
+    "description": "Option toggle to strip JavaScript and inject an offline-only CSP header."
+  },
+  "popup_singlefile_opt_remove_hidden": {
+    "message": "移除隱藏元素",
+    "description": "Option toggle to omit hidden DOM elements from the archive."
+  },
+  "popup_singlefile_opt_load_lazy": {
+    "message": "載入延遲圖片",
+    "description": "Option toggle to resolve lazy-loaded image attributes before archiving."
+  },
+  "popup_singlefile_opt_compress": {
+    "message": "壓縮 HTML",
+    "description": "Option toggle to strip comments and redundant inter-tag whitespace."
+  },
+  "popup_singlefile_opt_remove_frames": {
+    "message": "移除 iframe 內嵌框",
+    "description": "Option toggle to exclude embedded iframes from the archive."
+  },
+  "popup_singlefile_offline_hint": {
+    "message": "單檔離線 .html 封存",
+    "description": "Footer caption inside SingleFile options."
+  },
+  "popup_open_saved_pages": {
+    "message": "檢視已儲存網頁 ›",
+    "description": "Link button opening the Saved Pages library inside the wBlock app."
+  },
+  "popup_singlefile_saving": {
+    "message": "正在儲存網頁…",
+    "description": "Status message while archiving the page."
+  },
+  "popup_singlefile_saving_selection": {
+    "message": "正在儲存選取內容…",
+    "description": "Status message while archiving the selected content."
+  },
+  "popup_singlefile_saved": {
+    "message": "已儲存（$SIZE$）",
+    "description": "Status message after saving a single-file archive.",
+    "placeholders": {
+      "size": {
+        "content": "$1"
+      }
+    }
+  },
+  "popup_singlefile_no_selection": {
+    "message": "請先在網頁中選取要儲存的內容。",
+    "description": "Error shown when clicking Save Selection without an active text selection."
+  },
+  "popup_singlefile_failed": {
+    "message": "儲存網頁失敗。",
+    "description": "Generic error shown when archiving a page fails."
+  },
+  "singlefile_status_capturing": {
+    "message": "正在儲存網頁…",
+    "description": "In-page overlay status while archiving the page."
+  },
+  "singlefile_status_capturing_selection": {
+    "message": "正在儲存選取內容…",
+    "description": "In-page overlay status while archiving selected content."
+  },
+  "singlefile_status_archiving": {
+    "message": "正在寫入 wBlock 離線庫…",
+    "description": "In-page overlay status while transferring HTML to wBlock native library."
+  },
+  "singlefile_status_saved_to_app": {
+    "message": "已儲存至 wBlock",
+    "description": "In-page overlay title when archived into wBlock native library."
+  },
+  "singlefile_status_saved": {
+    "message": "網頁已儲存",
+    "description": "In-page overlay title when downloaded directly."
+  },
+  "singlefile_resources_unit": {
+    "message": "個資源",
+    "description": "Unit label for inlined resource count in SingleFile overlay."
+  },
+  "singlefile_action_open_app": {
+    "message": "在 wBlock 中開啟",
+    "description": "Overlay action button to open saved page in wBlock app."
+  },
+  "singlefile_action_download_html": {
+    "message": "下載 .html",
+    "description": "Overlay action button to download single-file HTML in Safari."
+  },
+  "singlefile_action_share": {
+    "message": "分享",
+    "description": "Overlay action button to invoke system share sheet with the HTML file."
   }
 }

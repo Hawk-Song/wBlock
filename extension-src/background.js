@@ -1973,6 +1973,85 @@
     });
     return videoSnifferSync;
   };
+  const SINGLEFILE_OPTIONS_STORAGE_KEY = "wblock.singlefile.options.v1";
+  const SINGLEFILE_MAX_FETCH_BYTES = 20 * 1024 * 1024;
+  const SINGLEFILE_MAX_ARCHIVE_BYTES = 45 * 1024 * 1024;
+  const SINGLEFILE_NATIVE_CHUNK_BYTES = 384 * 1024;
+  const SINGLEFILE_FETCH_TIMEOUT_MS = 15000;
+  const tabSingleFileProgress = new Map();
+  const singleFileBytesToBase64 = bytes => {
+    if (!bytes || bytes.length === 0) return "";
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, i + chunkSize);
+      parts.push(String.fromCharCode.apply(null, sub));
+    }
+    return btoa(parts.join(""));
+  };
+  const readSingleFileOptions = async () => {
+    const defaults = {
+      removeScripts: true,
+      removeHiddenElements: true,
+      removeAlternativeFonts: true,
+      removeAlternativeImages: true,
+      removeFrames: false,
+      loadDeferredImages: true,
+      compressHTML: true,
+      blockExternalRequests: true,
+      insertInfobar: true,
+      saveToApp: true,
+      downloadInBrowser: false,
+      maxResourceSizeMB: 10
+    };
+    try {
+      const stored = browser.storage?.local?.get
+        ? await browser.storage.local.get(SINGLEFILE_OPTIONS_STORAGE_KEY)
+        : null;
+      const saved = stored && stored[SINGLEFILE_OPTIONS_STORAGE_KEY];
+      if (saved && typeof saved === "object") {
+        return { ...defaults, ...saved };
+      }
+    } catch (_) {}
+    return defaults;
+  };
+  const triggerSingleFileSaveInTab = async (tabId, overrideOptions = {}) => {
+    if (typeof tabId !== "number" || tabId < 0) {
+      return { ok: false, error: "Invalid tab" };
+    }
+    let tabInfo = null;
+    if (browser.tabs && typeof browser.tabs.get === "function") {
+      tabInfo = await browser.tabs.get(tabId).catch(() => null);
+    }
+    const tabUrl = tabInfo && typeof tabInfo.url === "string" ? tabInfo.url : "";
+    if (tabUrl && (!/^https?:\/\//i.test(tabUrl) || isCloudflareChallengeURL(tabUrl))) {
+      return { ok: false, error: "This page cannot be archived." };
+    }
+    const storedOptions = await readSingleFileOptions();
+    const mergedOptions = {
+      ...storedOptions,
+      ...(overrideOptions && typeof overrideOptions === "object" ? overrideOptions : {})
+    };
+    if (browser.scripting && typeof browser.scripting.executeScript === "function") {
+      await browser.scripting.executeScript({
+        target: { tabId, frameIds: [0] },
+        files: ["page-archiver.js"],
+        injectImmediately: true
+      }).catch(() => {});
+    }
+    tabSingleFileProgress.delete(tabId);
+    try {
+      const result = await browser.tabs.sendMessage(tabId, {
+        action: "wblock:singlefile:capture",
+        options: mergedOptions
+      }, { frameId: 0 });
+      tabSingleFileProgress.delete(tabId);
+      return result && typeof result === "object" ? result : { ok: false, error: "No response from page archiver." };
+    } catch (error) {
+      tabSingleFileProgress.delete(tabId);
+      return { ok: false, error: String(error && error.message ? error.message : error) };
+    }
+  };
   const POPUP_ALLOWED_ACTIONS = new Set([
     "logExtensionDiagnostic", "syncZapperRules", "getZapperRules",
     "getPopupState", "getBlockingPausedState", "getResumeRequestStatus", "resumeBlocking", "openApp",
@@ -2530,6 +2609,219 @@
         return { ok: true, openedBy: "tab" };
       }
       return { ok: false, error: "Unable to open wBlock" };
+    }
+    if (message && message.action === "wblock:singlefile:savePage") {
+      const isPopup = sender && !sender.tab && (sender.url === POPUP_BASE_URL
+        || (typeof sender.url === "string" && sender.url.startsWith(`${POPUP_BASE_URL}?`))
+        || (sender.url === undefined && sender.origin === "null" && sender.frameId === undefined));
+      if (!isPopup) {
+        return { ok: false, error: "Unauthorized SingleFile capture request" };
+      }
+      const tabId = typeof message.tabId === "number" ? message.tabId : undefined;
+      if (typeof tabId !== "number") {
+        return { ok: false, error: "Missing active tab" };
+      }
+      return await triggerSingleFileSaveInTab(tabId, message.options);
+    }
+    if (message && message.action === "wblock:singlefile:cancelSave") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender?.tab?.id;
+      if (typeof tabId === "number" && browser.tabs && typeof browser.tabs.sendMessage === "function") {
+        await browser.tabs.sendMessage(tabId, { action: "wblock:singlefile:cancel" }, { frameId: 0 }).catch(() => {});
+      }
+      if (typeof tabId === "number") tabSingleFileProgress.delete(tabId);
+      return { ok: true };
+    }
+    if (message && message.action === "wblock:singlefile:progress") {
+      const tabId = sender?.tab?.id;
+      if (typeof tabId === "number") {
+        tabSingleFileProgress.set(tabId, {
+          done: Number(message.done) || 0,
+          total: Number(message.total) || 0,
+          fraction: Number(message.fraction) || 0,
+          updatedAt: Date.now()
+        });
+      }
+      return { ok: true };
+    }
+    if (message && message.action === "wblock:singlefile:getProgress") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : undefined;
+      return { ok: true, progress: typeof tabId === "number" ? (tabSingleFileProgress.get(tabId) || null) : null };
+    }
+    if (message && message.action === "wblock:singlefile:fetchResource") {
+      if (!sender || !sender.tab || typeof sender.url !== "string"
+        || !/^https?:\/\//i.test(sender.url) || isCloudflareChallengeURL(sender.url)) {
+        return { ok: false, error: "Resource fetch requires a verified web tab" };
+      }
+      const rawUrl = typeof message.url === "string" ? message.url.trim() : "";
+      if (!isValidHttpVideoUrl(rawUrl)) {
+        return { ok: false, error: "Invalid resource URL" };
+      }
+      const maxBytes = Math.min(
+        Math.max(1024, Number(message.maxBytes) || 10 * 1024 * 1024),
+        SINGLEFILE_MAX_FETCH_BYTES
+      );
+      let timeoutId = null;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      if (controller) {
+        timeoutId = setTimeout(() => controller.abort(), SINGLEFILE_FETCH_TIMEOUT_MS);
+      }
+      try {
+        const fetchOpts = { credentials: "include", cache: "force-cache" };
+        if (controller) fetchOpts.signal = controller.signal;
+        if (typeof message.referer === "string" && isValidHttpVideoUrl(message.referer)) {
+          fetchOpts.referrer = message.referer;
+        }
+        const resp = await fetch(rawUrl, fetchOpts);
+        if (!resp || !resp.ok) {
+          return { ok: false, error: `HTTP ${resp ? resp.status : 0}` };
+        }
+        const declaredLen = Number(resp.headers && resp.headers.get ? resp.headers.get("content-length") : 0);
+        if (declaredLen > maxBytes) {
+          return { ok: false, error: "Resource exceeds size limit" };
+        }
+        const mimeType = resp.headers && resp.headers.get
+          ? String(resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
+          : "";
+        let bytes;
+        if (resp.body && typeof resp.body.getReader === "function") {
+          const reader = resp.body.getReader();
+          const chunks = [];
+          let total = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > maxBytes) {
+              await reader.cancel().catch(() => {});
+              return { ok: false, error: "Resource exceeds size limit" };
+            }
+            chunks.push(value);
+          }
+          bytes = new Uint8Array(total);
+          let offset = 0;
+          for (const c of chunks) {
+            bytes.set(c, offset);
+            offset += c.byteLength;
+          }
+        } else {
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > maxBytes) {
+            return { ok: false, error: "Resource exceeds size limit" };
+          }
+          bytes = new Uint8Array(buf);
+        }
+        if (message.asText === true) {
+          const text = typeof TextDecoder === "function"
+            ? new TextDecoder("utf-8").decode(bytes)
+            : String.fromCharCode.apply(null, bytes);
+          return { ok: true, mimeType, text, byteLength: bytes.byteLength };
+        }
+        return {
+          ok: true,
+          mimeType,
+          base64: singleFileBytesToBase64(bytes),
+          byteLength: bytes.byteLength
+        };
+      } catch (error) {
+        return { ok: false, error: String(error && error.message ? error.message : error) };
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
+      }
+    }
+    if (message && message.action === "wblock:singlefile:storeNativeArchive") {
+      if (!sender || !sender.tab || typeof sender.url !== "string"
+        || !/^https?:\/\//i.test(sender.url) || isCloudflareChallengeURL(sender.url)) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Archive upload requires a verified web tab" };
+      }
+      const html = typeof message.html === "string" ? message.html : "";
+      if (!html) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Empty HTML payload" };
+      }
+      const pageUrl = typeof message.url === "string" && isValidHttpVideoUrl(message.url)
+        ? message.url.trim()
+        : sender.url;
+      const bytes = typeof TextEncoder === "function"
+        ? new TextEncoder().encode(html)
+        : Uint8Array.from(Array.from(html, c => c.charCodeAt(0) & 0xff));
+      if (bytes.byteLength > SINGLEFILE_MAX_ARCHIVE_BYTES) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Archived page exceeds native storage limit" };
+      }
+      const uploadId = `sf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / SINGLEFILE_NATIVE_CHUNK_BYTES));
+      try {
+        const beginResp = await sendPriorityNativeMessage({
+          action: "beginSavedPageUpload",
+          uploadId,
+          title: typeof message.title === "string" ? message.title.slice(0, 200) : "Saved Page",
+          url: pageUrl,
+          host: typeof message.host === "string" ? message.host.slice(0, 128) : "",
+          filename: typeof message.filename === "string" ? message.filename.slice(0, 200) : "Saved Page.html",
+          totalChunks,
+          totalBytes: bytes.byteLength,
+          resourceCount: Math.max(0, Number(message.resourceCount) || 0),
+          selectionOnly: message.selectionOnly === true,
+          savedAt: typeof message.savedAt === "string" ? message.savedAt : new Date().toISOString()
+        });
+        if (!beginResp || beginResp.ok !== true) {
+          return {
+            ok: false,
+            fallbackToBrowserDownload: true,
+            error: (beginResp && beginResp.error) || "Native archive unavailable"
+          };
+        }
+        for (let idx = 0; idx < totalChunks; idx += 1) {
+          const start = idx * SINGLEFILE_NATIVE_CHUNK_BYTES;
+          const end = Math.min(bytes.byteLength, start + SINGLEFILE_NATIVE_CHUNK_BYTES);
+          const chunkData = singleFileBytesToBase64(bytes.subarray(start, end));
+          const chunkResp = await sendPriorityNativeMessage({
+            action: "appendSavedPageChunk",
+            uploadId,
+            chunkIndex: idx,
+            data: chunkData
+          });
+          if (!chunkResp || chunkResp.ok !== true) {
+            await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+            return {
+              ok: false,
+              fallbackToBrowserDownload: true,
+              error: (chunkResp && chunkResp.error) || "Chunk upload failed"
+            };
+          }
+        }
+        const finishResp = await sendPriorityNativeMessage({
+          action: "finishSavedPageUpload",
+          uploadId
+        });
+        if (!finishResp || finishResp.ok !== true) {
+          return {
+            ok: false,
+            fallbackToBrowserDownload: true,
+            error: (finishResp && finishResp.error) || "Failed to finalize saved page"
+          };
+        }
+        return finishResp;
+      } catch (error) {
+        await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+        return {
+          ok: false,
+          fallbackToBrowserDownload: true,
+          error: String(error && error.message ? error.message : error)
+        };
+      }
+    }
+    if (message && message.action === "wblock:singlefile:openSavedPages") {
+      const pageId = typeof message.pageId === "string" ? message.pageId.slice(0, 64) : "";
+      const nativeResp = await sendPriorityNativeMessage({
+        action: "openApp",
+        destination: "saved-pages",
+        ...(pageId ? { pageId } : {})
+      }).catch(() => null);
+      const opened = Boolean(nativeResp && nativeResp.ok === true);
+      const appUrl = pageId
+        ? `wblockapp://saved-pages?id=${encodeURIComponent(pageId)}`
+        : "wblockapp://saved-pages";
+      return { ok: true, opened, appUrl };
     }
     if (message && message.action === "gmXmlhttpRequest") {
       try {
@@ -3397,6 +3689,7 @@
           actionUiStateByTab.delete(tab.id);
           contentScriptSeenByTab.delete(tab.id);
           tabSniffedVideos.delete(tab.id);
+          tabSingleFileProgress.delete(tab.id);
         }
         if (changeInfo && changeInfo.status && changeInfo.status !== "complete" && !changeInfo.url) {
           return;
@@ -3442,6 +3735,7 @@
         contentScriptSeenByTab.delete(tabId);
         menuCommandsByTab.delete(tabId);
         tabSniffedVideos.delete(tabId);
+        tabSingleFileProgress.delete(tabId);
       });
     }
   }
@@ -4083,34 +4377,59 @@
   if (browser.runtime.onStartup) {
     browser.runtime.onStartup.addListener(resetSyncCachesAndResync);
   }
-  // Right-click "Zap Element". Safari exposes contextMenus on macOS only, so
-  // the guard leaves iOS without a menu and without errors.
+  // Right-click "Zap Element" and SingleFile "Save Page / Save Selection".
+  // Safari exposes contextMenus on macOS only, so the guard leaves iOS without a menu and without errors.
   const zapContextMenus = browser.contextMenus ?? browser.menus;
   if (zapContextMenus) {
     const ZAP_MENU_ID = "wblock-zap-element";
+    const SINGLEFILE_PAGE_MENU_ID = "wblock-singlefile-save-page";
+    const SINGLEFILE_SELECTION_MENU_ID = "wblock-singlefile-save-selection";
     // Rebuilt on every background start, since the background is non-persistent.
-    Promise.resolve(zapContextMenus.removeAll()).then(() => zapContextMenus.create({
-      id: ZAP_MENU_ID,
-      title: browser.i18n.getMessage("context_menu_zap_element") || "Zap Element",
-      contexts: ["page", "selection", "link", "image", "video", "audio", "frame"],
-      documentUrlPatterns: ["http://*/*", "https://*/*"],
-    })).catch((error) => console.warn("[wBlock] Zap Element menu setup failed:", error));
+    Promise.resolve(zapContextMenus.removeAll()).then(() => {
+      zapContextMenus.create({
+        id: ZAP_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_zap_element") || "Zap Element",
+        contexts: ["page", "selection", "link", "image", "video", "audio", "frame"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+      zapContextMenus.create({
+        id: SINGLEFILE_PAGE_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_singlefile_save_page") || "Save Page (SingleFile)",
+        contexts: ["page", "link", "image", "video", "audio", "frame"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+      zapContextMenus.create({
+        id: SINGLEFILE_SELECTION_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_singlefile_save_selection") || "Save Selection (SingleFile)",
+        contexts: ["selection"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+    }).catch((error) => console.warn("[wBlock] Context menu setup failed:", error));
     zapContextMenus.onClicked.addListener(async (info, tab) => {
-      if (info.menuItemId !== ZAP_MENU_ID || !tab || typeof tab.id !== "number") return;
+      if (!tab || typeof tab.id !== "number") return;
       if (isCloudflareChallengeURL(info.frameUrl) || isCloudflareChallengeURL(tab.url)) return;
-      const frameId = typeof info.frameId === "number" ? info.frameId : 0;
-      if (browser.scripting && typeof browser.scripting.executeScript === "function") {
-        await browser.scripting.executeScript({
-          target: { tabId: tab.id, frameIds: [frameId] },
-          files: ["zapper-content.js", "zapper-picker.js"],
-          injectImmediately: true,
-        }).catch(() => {});
+      if (info.menuItemId === ZAP_MENU_ID) {
+        const frameId = typeof info.frameId === "number" ? info.frameId : 0;
+        if (browser.scripting && typeof browser.scripting.executeScript === "function") {
+          await browser.scripting.executeScript({
+            target: { tabId: tab.id, frameIds: [frameId] },
+            files: ["zapper-content.js", "zapper-picker.js"],
+            injectImmediately: true,
+          }).catch(() => {});
+        }
+        browser.tabs.sendMessage(tab.id, {
+          type: "wblock:zapper:activate",
+          temporary: false,
+          fromContextMenu: true,
+        }, { frameId }).catch(() => {});
+        return;
       }
-      browser.tabs.sendMessage(tab.id, {
-        type: "wblock:zapper:activate",
-        temporary: false,
-        fromContextMenu: true,
-      }, { frameId }).catch(() => {});
+      if (info.menuItemId === SINGLEFILE_PAGE_MENU_ID || info.menuItemId === SINGLEFILE_SELECTION_MENU_ID) {
+        await triggerSingleFileSaveInTab(tab.id, {
+          mode: info.menuItemId === SINGLEFILE_SELECTION_MENU_ID ? "selection" : "page",
+          downloadInBrowser: true
+        });
+      }
     });
   }
   /**

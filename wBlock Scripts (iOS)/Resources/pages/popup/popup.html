@@ -197,6 +197,82 @@
             </div>
         </div>
 
+        <div id="singlefile-section" class="section">
+            <div class="row">
+                <div id="singlefile-title" class="label section-label">
+                    <svg class="section-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.25h5.25L12.75 5.75v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z"/><path d="M9.25 2.25v3.5h3.5"/><path d="M8 7.5v4.25M6.25 10l1.75 1.75L9.75 10"/></svg>
+                    <span data-i18n="popup_singlefile_title">Save Page (SingleFile)</span>
+                </div>
+                <span id="singlefile-badge" class="value singlefile-badge" hidden></span>
+            </div>
+            <div class="button-row">
+                <button id="singlefile-save-page" class="btn btn-primary" type="button" data-i18n="popup_singlefile_save_page">Save Page</button>
+                <button id="singlefile-save-selection" class="btn btn-secondary" type="button" data-i18n="popup_singlefile_save_selection">Selection</button>
+            </div>
+            <div id="singlefile-status" class="singlefile-status" role="status" aria-live="polite" hidden></div>
+            <button id="singlefile-options-toggle" class="disclosure" type="button" aria-expanded="false" aria-controls="singlefile-options-panel">
+                <span data-i18n="popup_singlefile_options">Options</span>
+                <svg id="singlefile-options-chevron" class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+            </button>
+            <div id="singlefile-options-panel" class="disclosure-panel" hidden>
+                <div class="disclosure-panel-inner">
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-save-app-title" class="label" data-i18n="popup_singlefile_opt_save_app">Save to wBlock Library</div>
+                        <label class="switch" for="sf-opt-save-app">
+                            <input id="sf-opt-save-app" type="checkbox" checked aria-labelledby="sf-opt-save-app-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-browser-dl-title" class="label" data-i18n="popup_singlefile_opt_browser_dl">Also download .html file</div>
+                        <label class="switch" for="sf-opt-browser-dl">
+                            <input id="sf-opt-browser-dl" type="checkbox" aria-labelledby="sf-opt-browser-dl-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-remove-scripts-title" class="label" data-i18n="popup_singlefile_opt_remove_scripts">Remove scripts &amp; block network</div>
+                        <label class="switch" for="sf-opt-remove-scripts">
+                            <input id="sf-opt-remove-scripts" type="checkbox" checked aria-labelledby="sf-opt-remove-scripts-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-remove-hidden-title" class="label" data-i18n="popup_singlefile_opt_remove_hidden">Remove hidden elements</div>
+                        <label class="switch" for="sf-opt-remove-hidden">
+                            <input id="sf-opt-remove-hidden" type="checkbox" checked aria-labelledby="sf-opt-remove-hidden-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-load-lazy-title" class="label" data-i18n="popup_singlefile_opt_load_lazy">Load lazy images</div>
+                        <label class="switch" for="sf-opt-load-lazy">
+                            <input id="sf-opt-load-lazy" type="checkbox" checked aria-labelledby="sf-opt-load-lazy-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-compress-title" class="label" data-i18n="popup_singlefile_opt_compress">Compress HTML</div>
+                        <label class="switch" for="sf-opt-compress">
+                            <input id="sf-opt-compress" type="checkbox" checked aria-labelledby="sf-opt-compress-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-remove-frames-title" class="label" data-i18n="popup_singlefile_opt_remove_frames">Remove iframes</div>
+                        <label class="switch" for="sf-opt-remove-frames">
+                            <input id="sf-opt-remove-frames" type="checkbox" aria-labelledby="sf-opt-remove-frames-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="video-panel-footer">
+                        <span class="hint singlefile-hint" data-i18n="popup_singlefile_offline_hint">Self-contained single .html</span>
+                        <button id="open-saved-pages" class="inline-link" type="button" data-i18n="popup_open_saved_pages">Saved Pages ›</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div id="userscript-commands" class="section" hidden></div>
 
         <div class="popup-actions">

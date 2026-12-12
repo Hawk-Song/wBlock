@@ -142,7 +142,7 @@ const EXPECTED_EXCLUDES = [
 
 // 6. Isolated content scripts bail out on debug.challenges.cloudflare.com
 {
-  for (const rel of ["userscript-injector.js", "zapper-content.js", "zapper-picker.js", "video-sniffer.js", "content.js"]) {
+  for (const rel of ["userscript-injector.js", "zapper-content.js", "zapper-picker.js", "video-sniffer.js", "page-archiver.js", "content.js"]) {
     const messages = [];
     const sb = {
       console: { log() {}, warn() {}, error() {}, info() {} }, setTimeout, clearTimeout,

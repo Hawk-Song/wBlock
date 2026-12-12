@@ -115,6 +115,7 @@ check_absent() {
 minify_one "${SRC_DIR}/background.js" "background"
 minify_one "${SRC_DIR}/content.js" "content"
 minify_one "${SRC_DIR}/no-autoplay-gate.js" "no-autoplay-gate"
+minify_one "${SRC_DIR}/page-archiver.js" "page-archiver"
 minify_one "${SRC_DIR}/redirect-guard.js" "redirect-guard"
 minify_one "${SRC_DIR}/userscript-injector.js" "userscript-injector"
 minify_one "${SRC_DIR}/video-sniffer.js" "video-sniffer"

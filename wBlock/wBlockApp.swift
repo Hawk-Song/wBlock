@@ -55,6 +55,7 @@ struct wBlockApp: App {
                 hasCompletedLaunchSetup = true
                 CloudSyncManager.shared.activateAfterLaunchSetup()
                 let pendingDownloads = VideoDownloadManager.shared.consumePendingExtensionDownloads()
+                SavedPageManager.shared.reloadFromDisk()
                 if !pendingDownloads.isEmpty {
                     NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
                 }
@@ -104,6 +105,7 @@ struct wBlockApp: App {
                     }
                     guard hasCompletedLaunchSetup else { return }
                     let pendingDownloads = VideoDownloadManager.shared.consumePendingExtensionDownloads()
+                    SavedPageManager.shared.reloadFromDisk()
                     if !pendingDownloads.isEmpty {
                         NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
                     }
@@ -257,6 +259,12 @@ struct wBlockApp: App {
         if url.host?.lowercased() == VideoDownloadLink.downloadsTabHost {
             let pending = VideoDownloadManager.shared.consumePendingExtensionDownloads()
             NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: !pending.isEmpty)
+            return
+        }
+        let savedPageLink = SavedPageLink.parse(url)
+        if savedPageLink.matched {
+            SavedPageManager.shared.reloadFromDisk()
+            NotificationCenter.default.post(name: .wBlockOpenSavedPagesRequest, object: savedPageLink.pageID)
             return
         }
         if url.host == "site-overrides" {

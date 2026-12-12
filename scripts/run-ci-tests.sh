@@ -170,6 +170,7 @@ compile_core_test filter-downloads-and-validation scripts/test_filter_downloads_
 compile_core_test auto-update-and-locks scripts/test_auto_update_and_locks.swift
 compile_core_test dnr-rules scripts/test_dnr_rules.swift
 compile_core_test video-downloader scripts/test_video_downloader.swift
+compile_core_test saved-pages scripts/test_saved_pages.swift
 compile_core_test catalog-and-app-presentation scripts/test_catalog_and_app_presentation.swift \
   wBlock/FilterListSetup.swift \
   wBlock/AnnoyanceTopic.swift \

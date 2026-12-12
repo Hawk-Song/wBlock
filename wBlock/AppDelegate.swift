@@ -42,6 +42,8 @@ extension Notification.Name {
     static let wBlockDownloadVideoRequest = Notification.Name("wBlockDownloadVideoRequest")
     /// Deep-link from the Safari popover to open the Downloads tab (optional `Bool` in `object` to focus Queue).
     static let wBlockOpenDownloadsRequest = Notification.Name("wBlockOpenDownloadsRequest")
+    /// Deep-link from Safari SingleFile archiver to open Saved Pages in the Downloads tab (optional `UUID` in `object`).
+    static let wBlockOpenSavedPagesRequest = Notification.Name("wBlockOpenSavedPagesRequest")
 }
 #if os(iOS)
 private struct UncheckedSendableBox<Value>: @unchecked Sendable {

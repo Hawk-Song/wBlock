@@ -93,6 +93,8 @@ struct ContentView: View {
     @State private var addUserScriptRequest = 0
     @State private var userScriptSearchRequest = 0
     @State private var downloadsOpenQueueToken = 0
+    @State private var downloadsOpenPagesToken = 0
+    @State private var pendingSavedPageID: UUID?
     @State private var downloadsSearchRequest = 0
     @State private var activeVideoDownloadCount = VideoDownloadManager.shared.activeQueueCount
     @State private var filtersScrollToTopToken = 0
@@ -396,6 +398,8 @@ struct ContentView: View {
                 VideoDownloadsEventBridge(
                     tabSelection: tabSelection,
                     downloadsOpenQueueToken: $downloadsOpenQueueToken,
+                    downloadsOpenPagesToken: $downloadsOpenPagesToken,
+                    pendingSavedPageID: $pendingSavedPageID,
                     activeVideoDownloadCount: $activeVideoDownloadCount
                 )
             )
@@ -961,7 +965,10 @@ struct ContentView: View {
     private var downloadsTabContent: some View {
         VideoDownloadsView(
             downloadManager: VideoDownloadManager.shared,
+            savedPageManager: SavedPageManager.shared,
             openQueueToken: downloadsOpenQueueToken,
+            openPagesToken: downloadsOpenPagesToken,
+            pendingSavedPageID: $pendingSavedPageID,
             searchRequest: downloadsSearchRequest
         )
     }

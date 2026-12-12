@@ -348,6 +348,7 @@
 				Resources/gpc.js,
 				"Resources/no-autoplay-gate.js",
 				"Resources/no-autoplay.js",
+				"Resources/page-archiver.js",
 				Resources/pages,
 				Resources/procedural.js,
 				"Resources/redirect-guard.js",

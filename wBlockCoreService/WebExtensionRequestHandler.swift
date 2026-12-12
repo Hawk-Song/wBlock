@@ -381,6 +381,18 @@ public enum WebExtensionRequestHandler {
             case "enqueueVideoDownload":
                 handleEnqueueVideoDownload(message: message!, context: context)
                 return
+            case "beginSavedPageUpload":
+                handleBeginSavedPageUpload(message: message!, context: context)
+                return
+            case "appendSavedPageChunk":
+                handleAppendSavedPageChunk(message: message!, context: context)
+                return
+            case "finishSavedPageUpload":
+                handleFinishSavedPageUpload(message: message!, context: context)
+                return
+            case "cancelSavedPageUpload":
+                handleCancelSavedPageUpload(message: message!, context: context)
+                return
             case "logExtensionDiagnostic":
                 handleLogExtensionDiagnostic(message: message!, context: context)
                 return
@@ -986,6 +998,12 @@ public enum WebExtensionRequestHandler {
             }
         } else if destination == "downloads" {
             components.host = VideoDownloadLink.downloadsTabHost
+        } else if destination == "saved-pages" {
+            components.host = SavedPageLink.savedPagesHost
+            if let pageId = (message["pageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !pageId.isEmpty {
+                components.queryItems = [URLQueryItem(name: "id", value: pageId)]
+            }
         } else {
             components.host = "open"
         }
@@ -2607,6 +2625,95 @@ public enum WebExtensionRequestHandler {
             "appUrl": appURL.absoluteString,
         ])
         #endif
+    }
+
+    private static func handleBeginSavedPageUpload(message: [String: Any?], context: NSExtensionContext) {
+        guard let uploadID = message["uploadId"] as? String,
+              let rawURL = message["url"] as? String,
+              let validURL = VideoDownloadURLValidator.validatedHTTPURL(from: rawURL) else {
+            reply(context, ["ok": false, "error": "Invalid saved page upload request."])
+            return
+        }
+        let title = (message["title"] as? String) ?? ""
+        let host = message["host"] as? String
+        let fileName = (message["filename"] as? String) ?? ""
+        let totalChunks = (message["totalChunks"] as? NSNumber)?.intValue ?? 0
+        let totalBytes = (message["totalBytes"] as? NSNumber)?.int64Value ?? 0
+        let resourceCount = (message["resourceCount"] as? NSNumber)?.intValue ?? 0
+        let selectionOnly = (message["selectionOnly"] as? Bool) ?? false
+        let savedAt: Date = {
+            if let rawDate = message["savedAt"] as? String {
+                let isoFrac = ISO8601DateFormatter()
+                isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let parsed = isoFrac.date(from: rawDate) {
+                    return parsed
+                }
+                if let parsed = ISO8601DateFormatter().date(from: rawDate) {
+                    return parsed
+                }
+            }
+            return Date()
+        }()
+
+        do {
+            try SavedPageStorage.beginUpload(
+                uploadID: uploadID,
+                title: title,
+                sourceURL: validURL.absoluteString,
+                sourceHost: host,
+                fileName: fileName,
+                totalChunks: totalChunks,
+                expectedTotalBytes: totalBytes,
+                resourceCount: resourceCount,
+                selectionOnly: selectionOnly,
+                savedAt: savedAt
+            )
+            reply(context, ["ok": true, "uploadId": uploadID])
+        } catch {
+            reply(context, ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private static func handleAppendSavedPageChunk(message: [String: Any?], context: NSExtensionContext) {
+        guard let uploadID = message["uploadId"] as? String,
+              let chunkIndex = (message["chunkIndex"] as? NSNumber)?.intValue,
+              let data = message["data"] as? String else {
+            reply(context, ["ok": false, "error": "Invalid saved page chunk payload."])
+            return
+        }
+        do {
+            try SavedPageStorage.appendChunk(uploadID: uploadID, chunkIndex: chunkIndex, base64Data: data)
+            reply(context, ["ok": true, "chunkIndex": chunkIndex])
+        } catch {
+            reply(context, ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private static func handleFinishSavedPageUpload(message: [String: Any?], context: NSExtensionContext) {
+        guard let uploadID = message["uploadId"] as? String else {
+            reply(context, ["ok": false, "error": "Missing saved page upload ID."])
+            return
+        }
+        do {
+            let item = try SavedPageStorage.finishUpload(uploadID: uploadID)
+            let appURL = SavedPageLink.appURL(pageID: item.id)
+            reply(context, [
+                "ok": true,
+                "pageId": item.id.uuidString,
+                "fileName": item.fileName,
+                "fileSize": item.fileSizeBytes,
+                "appUrl": appURL.absoluteString,
+            ])
+        } catch {
+            reply(context, ["ok": false, "error": error.localizedDescription])
+        }
+    }
+
+    private static func handleCancelSavedPageUpload(message: [String: Any?], context: NSExtensionContext) {
+        if let uploadID = message["uploadId"] as? String {
+            SavedPageStorage.cancelUpload(uploadID: uploadID)
+        }
+        reply(context, ["ok": true])
     }
 
     private static func handleSetNoAutoplayEnabled(message: [String: Any?], context: NSExtensionContext) {
