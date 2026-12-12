@@ -254,25 +254,22 @@ struct VideoDownloadsView: View {
 
     @ToolbarContentBuilder
     private var downloadsToolbar: some ToolbarContent {
-        if selectedSegment == .pages {
-            ToolbarItem(placement: .primaryAction) {
+        ToolbarItemGroup(placement: .primaryAction) {
+            if selectedSegment == .pages {
                 Button {
                     showingImportHTMLPicker = true
                 } label: {
                     Label("Import HTML Archive", systemImage: "square.and.arrow.down")
                 }
                 .help("Import HTML Archive")
-            }
-        } else {
-            ToolbarItem(placement: .primaryAction) {
+            } else {
                 Button {
                     showingAddSheet = true
                 } label: {
                     Label("New Video Download", systemImage: "plus")
                 }
                 .help("New Video Download")
-            }
-            ToolbarItem(placement: .primaryAction) {
+
                 Button {
                     newFolderName = ""
                     showingNewFolderSheet = true
@@ -281,8 +278,7 @@ struct VideoDownloadsView: View {
                 }
                 .help("New Folder")
             }
-        }
-        ToolbarItem(placement: .primaryAction) {
+
             Button {
                 showingSettingsSheet = true
             } label: {
