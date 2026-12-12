@@ -167,6 +167,10 @@ jobs:
       - name: Build Release
         run: |
           set -o pipefail
+          BUILD_ARCHS="arm64"
+          if [[ "${{ matrix.name }}" == "macOS" && "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            BUILD_ARCHS="arm64 x86_64"
+          fi
           # Release uploads still build both architectures; compile errors
           # show up in one.
           xcodebuild \
@@ -175,7 +179,7 @@ jobs:
             -configuration Release \
             -destination '${{ matrix.destination }}' \
             -derivedDataPath "$DERIVED_DATA" \
-            ARCHS=arm64 \
+            ARCHS="$BUILD_ARCHS" \
             COMPILATION_CACHE_ENABLE_CACHING=YES \
             CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee "$RUNNER_TEMP/build.log"
@@ -185,6 +189,22 @@ jobs:
             echo "::error::Code needs a newer OS than the deployment target (see warnings above)."
             exit 1
           fi
+
+      - name: Package macOS preview zip
+        if: matrix.name == 'macOS' && github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/package-adhoc-macos.sh \
+            "$DERIVED_DATA/Build/Products/Release/wBlock.app" \
+            "$RUNNER_TEMP/wBlock-macOS-universal.zip"
+
+      - name: Upload macOS preview artifact
+        if: matrix.name == 'macOS' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wBlock-macOS-universal
+          path: ${{ runner.temp }}/wBlock-macOS-universal.zip
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Save compilation cache
         if: success() && github.ref == 'refs/heads/main'
