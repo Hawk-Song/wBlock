@@ -80,6 +80,11 @@ private actor HLSKeyCache {
     }
 }
 
+private final class WeakDownloadManagerBox: @unchecked Sendable {
+    weak var value: VideoDownloadManager?
+    init(_ value: VideoDownloadManager) { self.value = value }
+}
+
 @MainActor
 public final class VideoDownloadManager: ObservableObject {
     public static let shared = VideoDownloadManager()
@@ -370,6 +375,8 @@ public final class VideoDownloadManager: ObservableObject {
             $0.errorMessage = nil
         }
 
+        let weakManager = WeakDownloadManagerBox(self)
+
         let task = Task { [weak self] in
             guard let self else { return }
             do {
@@ -378,17 +385,17 @@ public final class VideoDownloadManager: ObservableObject {
                     tempDir: taskTempDir,
                     videosDir: videosDir,
                     concurrency: concurrencySnapshot,
-                    onStatus: { [weak self] status in
+                    onStatus: { status in
                         await MainActor.run {
-                            self?.updateItem(id: id) {
+                            weakManager.value?.updateItem(id: id) {
                                 $0.status = status
                                 if status == .processing { $0.speedText = "" }
                             }
                         }
                     },
-                    onProgress: { [weak self] progress, downloaded, total, speed in
+                    onProgress: { progress, downloaded, total, speed in
                         await MainActor.run {
-                            self?.updateItem(id: id) {
+                            weakManager.value?.updateItem(id: id) {
                                 if $0.status == .downloading || $0.status == .pending {
                                     $0.status = .downloading
                                     $0.progress = min(max(progress, 0), 1)

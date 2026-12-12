@@ -7,6 +7,7 @@
 //
 
 import AVFoundation
+import Combine
 import CoreGraphics
 import CoreMedia
 import SwiftUI
@@ -752,6 +753,8 @@ private struct VideoQueueRowCard: View {
             .accessibilityLabel("Retry")
         case .processing, .completed:
             EmptyView()
+        @unknown default:
+            EmptyView()
         }
     }
 
@@ -782,6 +785,8 @@ private struct VideoQueueRowCard: View {
             return item.errorMessage ?? String(localized: "Download failed")
         case .completed:
             return String(localized: "Completed")
+        @unknown default:
+            return ""
         }
     }
 
@@ -801,6 +806,8 @@ private struct VideoQueueRowCard: View {
                 Label("Retry", systemImage: "arrow.clockwise")
             }
         case .processing, .completed:
+            EmptyView()
+        @unknown default:
             EmptyView()
         }
 
@@ -1245,3 +1252,36 @@ private struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 #endif
+
+struct VideoDownloadsEventBridge: ViewModifier {
+    let tabSelection: AppTabSelection
+    @Binding var downloadsOpenQueueToken: Int
+    @Binding var activeVideoDownloadCount: Int
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenDownloadsRequest)) { note in
+                tabSelection.value = 3
+                if (note.object as? Bool) == true {
+                    downloadsOpenQueueToken += 1
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockDownloadVideoRequest)) { note in
+                if let request = note.object as? VideoDownloadRequest {
+                    VideoDownloadManager.shared.enqueue(request)
+                }
+                tabSelection.value = 3
+                downloadsOpenQueueToken += 1
+            }
+            .onReceive(
+                VideoDownloadManager.shared.$items
+                    .map { $0.filter { $0.status != .completed }.count }
+                    .removeDuplicates()
+            ) { newCount in
+                if activeVideoDownloadCount != newCount {
+                    activeVideoDownloadCount = newCount
+                }
+            }
+    }
+}
+

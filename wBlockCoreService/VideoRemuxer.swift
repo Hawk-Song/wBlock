@@ -295,12 +295,13 @@ public enum VideoRemuxer {
                 }
 
                 activeWriter.finishWriting {
-                    if activeWriter.status == .completed {
+                    let finishedWriter = boxedWriter.value
+                    if finishedWriter.status == .completed {
                         continuation.resume()
                     } else {
                         continuation.resume(
                             throwing: VideoRemuxError.writerFailed(
-                                activeWriter.error?.localizedDescription ?? "finishWriting status \(activeWriter.status.rawValue)"
+                                finishedWriter.error?.localizedDescription ?? "finishWriting status \(finishedWriter.status.rawValue)"
                             )
                         )
                     }

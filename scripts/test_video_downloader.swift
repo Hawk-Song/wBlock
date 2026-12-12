@@ -170,7 +170,8 @@ struct VideoDownloaderSuite {
     // MARK: - 3. AES-128-CBC Decryptor
 
     private static func aesEncrypt(plaintext: Data, key: Data, iv: Data) -> Data {
-        var out = Data(count: plaintext.count + kCCBlockSizeAES128)
+        let outCapacity = plaintext.count + kCCBlockSizeAES128
+        var out = Data(count: outCapacity)
         var outLen: size_t = 0
         let status = out.withUnsafeMutableBytes { outBuf in
             plaintext.withUnsafeBytes { inBuf in
@@ -183,7 +184,7 @@ struct VideoDownloaderSuite {
                             keyBuf.baseAddress, kCCKeySizeAES128,
                             ivBuf.baseAddress,
                             inBuf.baseAddress, plaintext.count,
-                            outBuf.baseAddress, out.count,
+                            outBuf.baseAddress, outCapacity,
                             &outLen
                         )
                     }

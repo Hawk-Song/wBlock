@@ -376,7 +376,55 @@ struct ContentView: View {
         }
     }
 
+    private func handleSearchRequest() {
+        if selectedTab == 3 {
+            downloadsSearchRequest += 1
+            return
+        }
+        guard appMode == .advanced else { return }
+        if selectedTab == 1 {
+            userScriptSearchRequest += 1
+        } else {
+            selectedTab = 0
+            showFilterSearch = true
+        }
+    }
+
     var body: some View {
+        bodyWithCommands
+            .modifier(
+                VideoDownloadsEventBridge(
+                    tabSelection: tabSelection,
+                    downloadsOpenQueueToken: $downloadsOpenQueueToken,
+                    activeVideoDownloadCount: $activeVideoDownloadCount
+                )
+            )
+            .onReceive(dataManager.isForeignFiltersExpandedChanges) { newValue in
+                guard isForeignFiltersExpanded != newValue else { return }
+                isForeignFiltersExpanded = newValue
+            }
+            .onReceive(dataManager.filterLastModifiedChanges) { newValue in
+                guard filterLastModified != newValue else { return }
+                filterLastModified = newValue
+            }
+            .onChangeCompat(of: isForeignFiltersExpanded) { _, newValue in
+                recentlyDisabledForeignFilterIDs.removeAll()
+                guard dataManager.isForeignFiltersExpanded != newValue else { return }
+                Task {
+                    await dataManager.setIsForeignFiltersExpanded(newValue)
+                }
+            }
+            .onChangeCompat(of: filterManager.appliedSelectedFilterIDs) { _, current in
+                guard !recentlyDisabledForeignFilterIDs.isSubset(of: current) else { return }
+                recentlyDisabledForeignFilterIDs.formIntersection(current)
+            }
+            .onChangeCompat(of: recentlyDisabledForeignFilterIDs.isEmpty ? [] : filterManager.selectedFilterIDs) { _, selected in
+                guard !recentlyDisabledForeignFilterIDs.isDisjoint(with: selected) else { return }
+                recentlyDisabledForeignFilterIDs.subtract(selected)
+            }
+    }
+
+    private var bodyWithCommands: some View {
         tabRootView
             .onReceive(tabSelection.$value.removeDuplicates().dropFirst()) { _ in
                 selectedFilterInfo = nil
@@ -395,17 +443,7 @@ struct ContentView: View {
                 addUserScriptRequest += 1
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockSearchRequest)) { _ in
-                if selectedTab == 3 {
-                    downloadsSearchRequest += 1
-                    return
-                }
-                guard appMode == .advanced else { return }
-                if selectedTab == 1 {
-                    userScriptSearchRequest += 1
-                } else {
-                    selectedTab = 0
-                    showFilterSearch = true
-                }
+                handleSearchRequest()
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockCheckFilterUpdatesRequest)) { _ in
                 checkForUpdates(scope: .filters)
@@ -432,51 +470,6 @@ struct ContentView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSiteOverridesRequest)) { _ in
                 selectedTab = 2
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenDownloadsRequest)) { note in
-                selectedTab = 3
-                if (note.object as? Bool) == true {
-                    downloadsOpenQueueToken += 1
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .wBlockDownloadVideoRequest)) { note in
-                if let request = note.object as? VideoDownloadRequest {
-                    VideoDownloadManager.shared.enqueue(request)
-                }
-                selectedTab = 3
-                downloadsOpenQueueToken += 1
-            }
-            .onReceive(
-                VideoDownloadManager.shared.$items
-                    .map { $0.filter { $0.status != .completed }.count }
-                    .removeDuplicates()
-            ) { newCount in
-                if activeVideoDownloadCount != newCount {
-                    activeVideoDownloadCount = newCount
-                }
-            }
-            .onReceive(dataManager.isForeignFiltersExpandedChanges) { newValue in
-                guard isForeignFiltersExpanded != newValue else { return }
-                isForeignFiltersExpanded = newValue
-            }
-            .onReceive(dataManager.filterLastModifiedChanges) { newValue in
-                guard filterLastModified != newValue else { return }
-                filterLastModified = newValue
-            }
-            .onChangeCompat(of: isForeignFiltersExpanded) { _, newValue in
-                recentlyDisabledForeignFilterIDs.removeAll()
-                guard dataManager.isForeignFiltersExpanded != newValue else { return }
-                Task {
-                    await dataManager.setIsForeignFiltersExpanded(newValue)
-                }
-            }
-            .onChangeCompat(of: filterManager.appliedSelectedFilterIDs) { _, current in
-                guard !recentlyDisabledForeignFilterIDs.isSubset(of: current) else { return }
-                recentlyDisabledForeignFilterIDs.formIntersection(current)
-            }
-            .onChangeCompat(of: recentlyDisabledForeignFilterIDs.isEmpty ? [] : filterManager.selectedFilterIDs) { _, selected in
-                guard !recentlyDisabledForeignFilterIDs.isDisjoint(with: selected) else { return }
-                recentlyDisabledForeignFilterIDs.subtract(selected)
             }
     }
 
