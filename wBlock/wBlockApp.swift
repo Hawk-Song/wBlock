@@ -54,6 +54,10 @@ struct wBlockApp: App {
                 )
                 hasCompletedLaunchSetup = true
                 CloudSyncManager.shared.activateAfterLaunchSetup()
+                let pendingDownloads = VideoDownloadManager.shared.consumePendingExtensionDownloads()
+                if !pendingDownloads.isEmpty {
+                    NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
+                }
             }
         }
     }
@@ -99,6 +103,10 @@ struct wBlockApp: App {
                         return
                     }
                     guard hasCompletedLaunchSetup else { return }
+                    let pendingDownloads = VideoDownloadManager.shared.consumePendingExtensionDownloads()
+                    if !pendingDownloads.isEmpty {
+                        NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
+                    }
                     Task { await filterManager.refreshRuleCountsOnForeground() }
                     Task { await CloudSyncManager.shared.syncNow(trigger: "AppActive") }
                 }
@@ -115,7 +123,7 @@ struct wBlockApp: App {
                     handleIncomingURL(url)
                 }
                 .handlesExternalEvents(
-                    preferring: Set(["open", "site-overrides", "subscribe", "abp:", "ubo:"]),
+                    preferring: Set(["open", "site-overrides", "downloads", "download-video", "subscribe", "abp:", "ubo:"]),
                     allowing: Set(["*"])
                 )
                 .alert("Restart Onboarding?", isPresented: $showingRestartConfirmation) {
@@ -131,7 +139,7 @@ struct wBlockApp: App {
                 #endif
         }
         #if os(macOS)
-        .handlesExternalEvents(matching: Set(["open", "site-overrides", "subscribe", "abp:", "ubo:"]))
+        .handlesExternalEvents(matching: Set(["open", "site-overrides", "downloads", "download-video", "subscribe", "abp:", "ubo:"]))
         #endif
         // The macOS and iPadOS menu bars, and hardware-keyboard shortcuts.
         .commands {
@@ -167,15 +175,16 @@ struct wBlockApp: App {
                     NotificationCenter.default.post(name: .wBlockSearchRequest, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: .command)
-                .disabled(appMode == .basic)
             }
             CommandGroup(before: .toolbar) {
                 Button("Filters") { post(.wBlockSelectTabRequest, 0) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button(appMode == .basic ? "Extras" : "Userscripts") { post(.wBlockSelectTabRequest, 1) }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("Settings") { post(.wBlockSelectTabRequest, 2) }
+                Button("Downloads") { post(.wBlockSelectTabRequest, 3) }
                     .keyboardShortcut("3", modifiers: .command)
+                Button("Settings") { post(.wBlockSelectTabRequest, 2) }
+                    .keyboardShortcut("4", modifiers: .command)
                 Divider()
                 Toggle("Show All Lists", isOn: Binding(
                     get: { appMode == .advanced },
@@ -240,6 +249,16 @@ struct wBlockApp: App {
             return
         }
         #endif
+        if let videoRequest = VideoDownloadLink.parse(url) {
+            VideoDownloadManager.shared.enqueue(videoRequest)
+            NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
+            return
+        }
+        if url.host?.lowercased() == VideoDownloadLink.downloadsTabHost {
+            let pending = VideoDownloadManager.shared.consumePendingExtensionDownloads()
+            NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: !pending.isEmpty)
+            return
+        }
         if url.host == "site-overrides" {
             let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "host" })?.value

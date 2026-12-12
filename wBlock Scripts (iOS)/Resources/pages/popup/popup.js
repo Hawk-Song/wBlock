@@ -580,6 +580,56 @@ async function openSiteOverridesFromFooter(targetHost) {
     await openWBlockApp(suffix);
 }
 
+async function openDownloadsFromPopup() {
+    if (await isMacPlatform()) {
+        const response = await sendNativeMessage({ action: 'openApp', destination: 'downloads' }).catch(() => null);
+        if (response && response.ok === true) {
+            window.close();
+            return;
+        }
+    }
+    await openWBlockApp('downloads');
+}
+
+async function enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFolderId) {
+    if (!video || typeof video.downloadUrl !== 'string' || !video.downloadUrl) return;
+    const downloadUrl = (selectedQuality && selectedQuality.downloadUrl) || video.downloadUrl;
+    const audioUrl = selectedQuality ? (selectedQuality.audioUrl || '') : (video.audioUrl || '');
+    const qualityLabel = (selectedQuality && selectedQuality.label) || video.format || '';
+    const nativePayload = {
+        action: 'enqueueVideoDownload',
+        title: video.title || 'Video',
+        downloadUrl,
+        host: video.host || host || '',
+        pageUrl: video.pageUrl || (tab && tab.url) || '',
+        referer: video.referer || (tab && tab.url) || '',
+        qualityLabel,
+    };
+    if (audioUrl) nativePayload.audioUrl = audioUrl;
+    if (video.poster) nativePayload.poster = video.poster;
+    if (selectedFolderId) nativePayload.folderId = selectedFolderId;
+
+    const response = await sendNativeMessage(nativePayload).catch(() => null);
+    if (response && response.ok === true && response.opened === true) {
+        window.close();
+        return;
+    }
+    if (response && typeof response.appUrl === 'string' && response.appUrl.startsWith('wblockapp://')) {
+        await openWBlockApp(response.appUrl.slice('wblockapp://'.length));
+        return;
+    }
+    const params = new URLSearchParams();
+    params.set('url', downloadUrl);
+    if (video.title) params.set('title', video.title);
+    if (audioUrl) params.set('audioUrl', audioUrl);
+    if (video.poster) params.set('poster', video.poster);
+    if (video.host || host) params.set('host', video.host || host);
+    if (qualityLabel) params.set('quality', qualityLabel);
+    if (video.referer || (tab && tab.url)) params.set('referer', video.referer || (tab && tab.url));
+    if (selectedFolderId) params.set('folderId', selectedFolderId);
+    await openWBlockApp(`download-video?${params.toString()}`);
+}
+
 function hasTabId(tab) {
     return Boolean(tab && tab.id !== undefined && tab.id !== null);
 }
@@ -1036,6 +1086,246 @@ function setFilterListsExpanded(expanded) {
     if (list) list.hidden = !hasItems;
     if (empty) empty.hidden = hasItems;
     setDisclosureOpen(document.getElementById('filter-lists-panel'), expanded, toggle);
+}
+
+let videosExpanded = false;
+let currentSniffedVideos = [];
+let currentVideoSnifferState = {
+    enabled: true,
+    longPressEnabled: false,
+    defaultFolderId: '',
+    folders: [],
+};
+
+function normalizeVideoSnifferState(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+        enabled: src.enabled !== false,
+        longPressEnabled: src.longPressEnabled === true,
+        defaultFolderId: typeof src.defaultFolderId === 'string' ? src.defaultFolderId : '',
+        folders: Array.isArray(src.folders)
+            ? src.folders.filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string')
+            : [],
+    };
+}
+
+function setVideosExpanded(expanded) {
+    videosExpanded = expanded;
+    const toggle = document.getElementById('videos-toggle');
+    const list = document.getElementById('videos-list');
+    const empty = document.getElementById('videos-empty');
+    const hasVideos = currentSniffedVideos.length > 0;
+    if (toggle) toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (list) list.hidden = !hasVideos;
+    if (empty) empty.hidden = hasVideos;
+    setDisclosureOpen(document.getElementById('videos-panel'), expanded, toggle);
+}
+
+function updateVideoSnifferControls(state, { isMac = false, supported = true } = {}) {
+    currentVideoSnifferState = normalizeVideoSnifferState(state);
+    const snifferToggle = document.getElementById('video-sniffer-toggle');
+    if (snifferToggle) {
+        snifferToggle.checked = currentVideoSnifferState.enabled;
+        snifferToggle.disabled = false;
+    }
+    const longPressRow = document.getElementById('video-longpress-row');
+    const longPressToggle = document.getElementById('video-longpress-toggle');
+    if (longPressRow) {
+        longPressRow.hidden = Boolean(isMac);
+    }
+    if (longPressToggle) {
+        longPressToggle.checked = currentVideoSnifferState.longPressEnabled;
+        longPressToggle.disabled = !currentVideoSnifferState.enabled;
+    }
+    const rescanBtn = document.getElementById('videos-rescan');
+    if (rescanBtn) {
+        rescanBtn.disabled = !supported || !currentVideoSnifferState.enabled;
+    }
+}
+
+async function copyTextToClipboard(text) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand('copy'); } catch {}
+    area.remove();
+}
+
+function renderSniffedVideos(videos) {
+    currentSniffedVideos = Array.isArray(videos) ? videos : [];
+    const countEl = document.getElementById('videos-count');
+    const listEl = document.getElementById('videos-list');
+    const emptyEl = document.getElementById('videos-empty');
+
+    if (countEl) {
+        countEl.textContent = String(currentSniffedVideos.length);
+        if (countEl.classList && typeof countEl.classList.toggle === 'function') {
+            countEl.classList.toggle('has-videos', currentSniffedVideos.length > 0);
+        }
+    }
+    if (!listEl) return;
+
+    if (currentSniffedVideos.length === 0) {
+        replaceChildrenPreservingScroll(listEl, []);
+        listEl.hidden = true;
+        if (emptyEl) {
+            emptyEl.textContent = currentVideoSnifferState.enabled
+                ? t('popup_videos_empty', undefined, 'No downloadable videos detected on this page yet. Play the video and tap Rescan.')
+                : t('popup_videos_disabled', undefined, 'Video Downloader sniffing is turned off.');
+            emptyEl.hidden = false;
+        }
+        return;
+    }
+
+    const folders = currentVideoSnifferState.folders;
+    const defaultFolderId = currentVideoSnifferState.defaultFolderId || (folders[0] && folders[0].id) || '';
+    const cards = [];
+
+    for (const video of currentSniffedVideos) {
+        const card = document.createElement('div');
+        card.className = 'video-card';
+
+        const main = document.createElement('div');
+        main.className = 'video-card-main';
+
+        const thumb = document.createElement('div');
+        thumb.className = 'video-thumb';
+        if (video.poster) {
+            const img = document.createElement('img');
+            img.src = video.poster;
+            img.alt = '';
+            img.loading = 'lazy';
+            thumb.appendChild(img);
+        } else {
+            thumb.textContent = video.format || 'MP4';
+        }
+        main.appendChild(thumb);
+
+        const meta = document.createElement('div');
+        meta.className = 'video-meta';
+        const titleDiv = document.createElement('div');
+        titleDiv.className = 'video-card-title';
+        titleDiv.textContent = video.title || 'Video';
+        meta.appendChild(titleDiv);
+
+        const sub = document.createElement('div');
+        sub.className = 'video-card-sub';
+        const badge = document.createElement('span');
+        badge.className = 'video-format-badge';
+        badge.textContent = video.format || 'MP4';
+        sub.appendChild(badge);
+        if (video.host) {
+            const hostSpan = document.createElement('span');
+            hostSpan.textContent = video.host;
+            sub.appendChild(hostSpan);
+        }
+        meta.appendChild(sub);
+        main.appendChild(meta);
+        card.appendChild(main);
+
+        const controls = document.createElement('div');
+        controls.className = 'video-card-controls';
+
+        let selectedQuality = (Array.isArray(video.qualityList) && video.qualityList.length > 0)
+            ? video.qualityList[0]
+            : null;
+        if (Array.isArray(video.qualityList) && video.qualityList.length > 1) {
+            const qSelect = document.createElement('select');
+            qSelect.className = 'video-select';
+            qSelect.setAttribute('aria-label', t('popup_video_quality', undefined, 'Quality'));
+            video.qualityList.forEach((opt, idx) => {
+                const option = document.createElement('option');
+                option.value = String(idx);
+                option.textContent = opt.label || opt.format || 'MP4';
+                qSelect.appendChild(option);
+            });
+            qSelect.addEventListener('change', () => {
+                const idx = Number(qSelect.value);
+                if (Number.isInteger(idx) && video.qualityList[idx]) {
+                    selectedQuality = video.qualityList[idx];
+                    badge.textContent = selectedQuality.format || video.format || 'MP4';
+                }
+            });
+            controls.appendChild(qSelect);
+        }
+
+        let selectedFolderId = defaultFolderId;
+        if (folders.length > 1) {
+            const fSelect = document.createElement('select');
+            fSelect.className = 'video-select';
+            fSelect.setAttribute('aria-label', t('popup_video_folder', undefined, 'Save to folder'));
+            for (const folder of folders) {
+                const option = document.createElement('option');
+                option.value = folder.id;
+                option.textContent = folder.name;
+                if (folder.id === selectedFolderId) option.selected = true;
+                fSelect.appendChild(option);
+            }
+            fSelect.addEventListener('change', () => {
+                selectedFolderId = fSelect.value;
+            });
+            controls.appendChild(fSelect);
+        }
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'video-action-btn video-copy-btn';
+        const copyLabel = t('popup_video_copy', undefined, 'Copy');
+        const copiedLabel = t('popup_video_copied', undefined, 'Copied');
+        copyBtn.textContent = copyLabel;
+        copyBtn.addEventListener('click', () => {
+            const targetUrl = (selectedQuality && selectedQuality.downloadUrl) || video.downloadUrl;
+            copyTextToClipboard(targetUrl).then(() => {
+                copyBtn.textContent = copiedLabel;
+                setTimeout(() => { copyBtn.textContent = copyLabel; }, 1400);
+            }).catch(() => {});
+        });
+        controls.appendChild(copyBtn);
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'video-action-btn video-download-btn';
+        dlBtn.textContent = t('popup_video_download', undefined, 'Download');
+        dlBtn.addEventListener('click', () => {
+            dlBtn.disabled = true;
+            enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFolderId).catch((error) => {
+                console.error('[wBlock] Failed to start video download:', error);
+                setError(t('popup_error_video_download', undefined, 'Failed to send video to wBlock.'));
+            }).finally(() => {
+                dlBtn.disabled = false;
+            });
+        });
+        controls.appendChild(dlBtn);
+
+        card.appendChild(controls);
+        cards.push(card);
+    }
+
+    replaceChildrenPreservingScroll(listEl, cards);
+    listEl.hidden = false;
+    if (emptyEl) emptyEl.hidden = true;
+}
+
+async function fetchSniffedVideos(tabId) {
+    if (!tabId || !currentVideoSnifferState.enabled) return [];
+    try {
+        const response = await browser.runtime.sendMessage({
+            action: 'wblock:sniffer:getVideos',
+            tabId,
+        });
+        if (response && Array.isArray(response.videos)) {
+            return response.videos;
+        }
+    } catch {}
+    return [];
 }
 
 function renderSiteFilterLists(data, locked) {
@@ -2091,6 +2381,84 @@ function setupListeners() {
         });
     }
 
+    const videosToggle = document.getElementById('videos-toggle');
+    if (videosToggle) {
+        videosToggle.addEventListener('click', () => {
+            setVideosExpanded(!videosExpanded);
+        });
+    }
+
+    const videoSnifferToggle = document.getElementById('video-sniffer-toggle');
+    if (videoSnifferToggle) {
+        videoSnifferToggle.addEventListener('change', async () => {
+            const nextEnabled = videoSnifferToggle.checked;
+            try {
+                setError('');
+                videoSnifferToggle.disabled = true;
+                const resp = await sendNativeMessage({ action: 'setVideoSnifferEnabled', enabled: nextEnabled });
+                const isMac = await isMacPlatform();
+                updateVideoSnifferControls(resp || { enabled: nextEnabled }, { isMac, supported: Boolean(host) });
+                if (!nextEnabled) {
+                    renderSniffedVideos([]);
+                } else if (hasTabId(tab)) {
+                    const videos = await fetchSniffedVideos(tab.id);
+                    renderSniffedVideos(videos);
+                }
+            } catch (error) {
+                console.error('[wBlock] Failed to toggle video sniffer:', error);
+                videoSnifferToggle.checked = !nextEnabled;
+                setError(t('popup_error_update_site_setting', undefined, 'Failed to update site setting.'));
+            } finally {
+                videoSnifferToggle.disabled = false;
+            }
+        });
+    }
+
+    const videoLongPressToggle = document.getElementById('video-longpress-toggle');
+    if (videoLongPressToggle) {
+        videoLongPressToggle.addEventListener('change', async () => {
+            const nextEnabled = videoLongPressToggle.checked;
+            try {
+                setError('');
+                videoLongPressToggle.disabled = true;
+                const resp = await sendNativeMessage({ action: 'setVideoLongPressEnabled', enabled: nextEnabled });
+                const isMac = await isMacPlatform();
+                updateVideoSnifferControls(resp || { ...currentVideoSnifferState, longPressEnabled: nextEnabled }, { isMac, supported: Boolean(host) });
+                if (hasTabId(tab)) {
+                    await browser.tabs.sendMessage(tab.id, { type: 'wblock:sniffer:setLongPress', enabled: nextEnabled }).catch(() => {});
+                }
+            } catch (error) {
+                console.error('[wBlock] Failed to toggle mobile long-press video download:', error);
+                videoLongPressToggle.checked = !nextEnabled;
+            } finally {
+                videoLongPressToggle.disabled = !currentVideoSnifferState.enabled;
+            }
+        });
+    }
+
+    const videosRescanBtn = document.getElementById('videos-rescan');
+    if (videosRescanBtn) {
+        videosRescanBtn.addEventListener('click', async () => {
+            if (!hasTabId(tab) || !currentVideoSnifferState.enabled) return;
+            videosRescanBtn.disabled = true;
+            try {
+                const videos = await fetchSniffedVideos(tab.id);
+                renderSniffedVideos(videos);
+            } finally {
+                videosRescanBtn.disabled = !currentVideoSnifferState.enabled;
+            }
+        });
+    }
+
+    const openDownloadsBtn = document.getElementById('open-video-downloads');
+    if (openDownloadsBtn) {
+        openDownloadsBtn.addEventListener('click', () => {
+            openDownloadsFromPopup().catch((error) => {
+                console.error('[wBlock] Could not open Downloads:', error);
+            });
+        });
+    }
+
     const filterListsContainer = document.getElementById('filter-lists-list');
     if (filterListsContainer) {
         filterListsContainer.addEventListener('change', async (event) => {
@@ -2651,7 +3019,10 @@ async function refreshUi(options = {}) {
         renderZapperCount('', 0);
         setRulesExpanded(false);
         setFilterListsExpanded(false);
+        setVideosExpanded(false);
         renderSiteFilterLists({ categories: [], lists: [] }, true);
+        renderSniffedVideos([]);
+        updateVideoSnifferControls(currentVideoSnifferState, { isMac, supported: false });
         const noAutoplayState = await getNoAutoplayState('');
         if (stale()) return;
         updateNoAutoplayControls(noAutoplayState, { host: '', locked: true });
@@ -2677,6 +3048,7 @@ async function refreshUi(options = {}) {
     let noAutoplayState;
     let cosmeticState;
     let page;
+    let videoSnifferState = currentVideoSnifferState;
 
     if (batched.supported && batched.error !== undefined) {
         pauseState = { error: batched.error };
@@ -2689,6 +3061,9 @@ async function refreshUi(options = {}) {
     } else if (batched.supported && batched.data) {
         const data = batched.data;
         pauseState = normalizeBlockingPausedState(data.pauseState);
+        if (data.videoSnifferState && typeof data.videoSnifferState === 'object') {
+            videoSnifferState = normalizeVideoSnifferState(data.videoSnifferState);
+        }
         [siteState, siteFilterLists, zapperState, noAutoplayState, cosmeticState, page] = await Promise.all([
             data.siteState && typeof data.siteState === 'object'
                 ? Promise.resolve(normalizeSiteDisabledState(data.siteState))
@@ -2849,6 +3224,7 @@ async function refreshUi(options = {}) {
         renderZapperRules(currentZapperRules);
     }
     updateSiteOverridesFooter(host, siteState, zapperState);
+    updateVideoSnifferControls(videoSnifferState, { isMac, supported: true });
     const contentScriptReachable = await contentScriptReachablePromise;
     if (stale()) return;
     if (!options.visibilityCorrected && contentScriptReachable && contentScriptReachable.visible === false) {
@@ -2860,9 +3236,13 @@ async function refreshUi(options = {}) {
             return;
         }
     }
-    const commands = contentScriptReachable ? await fetchUserscriptCommands(tab.id) : [];
+    const [commands, sniffedVideos] = await Promise.all([
+        contentScriptReachable ? fetchUserscriptCommands(tab.id) : Promise.resolve([]),
+        videoSnifferState.enabled ? fetchSniffedVideos(tab.id) : Promise.resolve([]),
+    ]);
     if (stale()) return;
     renderUserscriptCommands(commands);
+    renderSniffedVideos(sniffedVideos);
 }
 
 function loadPopup() {

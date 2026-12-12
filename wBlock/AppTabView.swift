@@ -6,22 +6,30 @@ final class AppTabSelection: ObservableObject {
 }
 
 /// Owns selection invalidation while keeping the supplied page values unchanged.
-struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: View>: View {
+struct AppTabView<Filters: View, Userscripts: View, Downloads: View, Settings: View, Accessory: View>: View {
     @ObservedObject var selection: AppTabSelection
     let filters: Filters
     let userscripts: Userscripts
+    let downloads: Downloads
     let settings: Settings
     var secondTabTitle: LocalizedStringKey = "Userscripts"
+    var downloadsBadgeCount: Int = 0
     var tabBarIdentity: String = "advanced"
     var isBottomAccessoryEnabled: Bool = false
     let bottomAccessory: () -> Accessory
+
+    private var showsDownloadsTab: Bool {
+        Downloads.self != EmptyView.self
+    }
 
     init(
         selection: AppTabSelection,
         filters: Filters,
         userscripts: Userscripts,
+        downloads: Downloads,
         settings: Settings,
         secondTabTitle: LocalizedStringKey = "Userscripts",
+        downloadsBadgeCount: Int = 0,
         tabBarIdentity: String = "advanced",
         isBottomAccessoryEnabled: Bool = false,
         @ViewBuilder bottomAccessory: @escaping () -> Accessory
@@ -29,8 +37,10 @@ struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: V
         self.selection = selection
         self.filters = filters
         self.userscripts = userscripts
+        self.downloads = downloads
         self.settings = settings
         self.secondTabTitle = secondTabTitle
+        self.downloadsBadgeCount = downloadsBadgeCount
         self.tabBarIdentity = tabBarIdentity
         self.isBottomAccessoryEnabled = isBottomAccessoryEnabled
         self.bottomAccessory = bottomAccessory
@@ -73,12 +83,18 @@ struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: V
             userscripts
                 .tag(1)
                 .tabItem { Label(secondTabTitle, systemImage: "puzzlepiece.extension") }
+            if showsDownloadsTab {
+                downloads
+                    .tag(3)
+                    .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                    .badge(downloadsBadgeCount)
+            }
             settings
                 .tag(2)
                 .tabItem { Label("Settings", systemImage: "gear") }
         }
         .id(tabBarIdentity)
-        .frame(minWidth: MacTabWindow.minimumWidth, idealWidth: max(540, MacTabWindow.minimumWidth), minHeight: 550, idealHeight: 720)
+        .frame(minWidth: MacTabWindow.minimumWidth, idealWidth: max(560, MacTabWindow.minimumWidth), minHeight: 550, idealHeight: 720)
     }
     #else
     /// Hosts each tab's `NavigationStack` directly inside iOS 18+ `Tab` with no
@@ -106,6 +122,16 @@ struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: V
                             .modifier(legacyTabBottomAccessory)
                     }
                 }
+                if showsDownloadsTab {
+                    Tab("Downloads", systemImage: "arrow.down.circle", value: 3) {
+                        NavigationStack {
+                            downloads
+                                .background(tabBarLayoutReconciler)
+                                .modifier(legacyTabBottomAccessory)
+                        }
+                    }
+                    .badge(downloadsBadgeCount)
+                }
                 Tab("Settings", systemImage: "gear", value: 2) {
                     NavigationStack {
                         settings
@@ -124,6 +150,13 @@ struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: V
                     .modifier(legacyTabBottomAccessory)
                     .tag(1)
                     .tabItem { Label(secondTabTitle, systemImage: "puzzlepiece.extension") }
+                if showsDownloadsTab {
+                    downloads
+                        .modifier(legacyTabBottomAccessory)
+                        .tag(3)
+                        .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                        .badge(downloadsBadgeCount)
+                }
                 settings
                     .modifier(legacyTabBottomAccessory)
                     .tag(2)
@@ -156,28 +189,33 @@ struct AppTabView<Filters: View, Userscripts: View, Settings: View, Accessory: V
                 userscripts
             case 2:
                 settings
+            case 3 where showsDownloadsTab:
+                downloads
             default:
                 filters
             }
         }
-        .frame(minWidth: 480, idealWidth: 540, minHeight: 550, idealHeight: 720)
+        .frame(minWidth: MacTabWindow.minimumWidth, idealWidth: max(560, MacTabWindow.minimumWidth), minHeight: 550, idealHeight: 720)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("wBlock", selection: $selection.value) {
                     Text("Filters").tag(0)
                     Text(secondTabTitle).tag(1)
+                    if showsDownloadsTab {
+                        Text("Downloads").tag(3)
+                    }
                     Text("Settings").tag(2)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 300)
+                .frame(width: showsDownloadsTab ? 360 : 300)
             }
         }
     }
     #endif
 }
 
-extension AppTabView where Accessory == EmptyView {
+extension AppTabView where Downloads == EmptyView, Accessory == EmptyView {
     init(
         selection: AppTabSelection,
         filters: Filters,
@@ -189,8 +227,10 @@ extension AppTabView where Accessory == EmptyView {
             selection: selection,
             filters: filters,
             userscripts: userscripts,
+            downloads: EmptyView(),
             settings: settings,
             secondTabTitle: secondTabTitle,
+            downloadsBadgeCount: 0,
             isBottomAccessoryEnabled: false,
             bottomAccessory: { EmptyView() }
         )
@@ -347,10 +387,10 @@ enum MacTabWindow {
     /// the window (#404).
     static let minimumWidth: CGFloat = {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let widestTitle = ["Filters", "Userscripts", "Extras", "Settings"]
+        let widestTitle = ["Filters", "Userscripts", "Extras", "Downloads", "Settings"]
             .map { (String(localized: String.LocalizationValue($0)) as NSString).size(withAttributes: [.font: font]).width }
             .max() ?? 0
-        return max(480, (290 + 3 * 1.2 * widestTitle).rounded(.up))
+        return max(520, (290 + 4 * 1.2 * widestTitle).rounded(.up))
     }()
 }
 #endif

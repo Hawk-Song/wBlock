@@ -355,6 +355,8 @@
 				Resources/rules/csp_strip_rules.json,
 				Resources/scriptlets,
 				"Resources/userscript-injector.js",
+				"Resources/video-sniffer-page.js",
+				"Resources/video-sniffer.js",
 				"Resources/zapper-content.js",
 				"Resources/zapper-picker.js",
 			);

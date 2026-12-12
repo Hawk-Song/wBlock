@@ -34,6 +34,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>wBlock needs access to your photo library to save downloaded videos to Photos.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>

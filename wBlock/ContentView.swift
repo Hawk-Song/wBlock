@@ -92,6 +92,9 @@ struct ContentView: View {
     /// arrives before that tab has been built is still honored on appear.
     @State private var addUserScriptRequest = 0
     @State private var userScriptSearchRequest = 0
+    @State private var downloadsOpenQueueToken = 0
+    @State private var downloadsSearchRequest = 0
+    @State private var activeVideoDownloadCount = VideoDownloadManager.shared.activeQueueCount
     @State private var filtersScrollToTopToken = 0
     @State private var showingLogs = false
     @State private var layoutTransitionTask: Task<Void, Never>?
@@ -185,11 +188,18 @@ struct ContentView: View {
             .keyboardShortcut("2", modifiers: .command)
 
             Button {
-                selectedTab = 2
+                selectedTab = 3
             } label: {
                 Color.clear
             }
             .keyboardShortcut("3", modifiers: .command)
+
+            Button {
+                selectedTab = 2
+            } label: {
+                Color.clear
+            }
+            .keyboardShortcut("4", modifiers: .command)
 
             Button {
                 NotificationCenter.default.post(name: .wBlockAddFilterListRequest, object: nil)
@@ -385,6 +395,10 @@ struct ContentView: View {
                 addUserScriptRequest += 1
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockSearchRequest)) { _ in
+                if selectedTab == 3 {
+                    downloadsSearchRequest += 1
+                    return
+                }
                 guard appMode == .advanced else { return }
                 if selectedTab == 1 {
                     userScriptSearchRequest += 1
@@ -419,6 +433,28 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSiteOverridesRequest)) { _ in
                 selectedTab = 2
             }
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenDownloadsRequest)) { note in
+                selectedTab = 3
+                if (note.object as? Bool) == true {
+                    downloadsOpenQueueToken += 1
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockDownloadVideoRequest)) { note in
+                if let request = note.object as? VideoDownloadRequest {
+                    VideoDownloadManager.shared.enqueue(request)
+                }
+                selectedTab = 3
+                downloadsOpenQueueToken += 1
+            }
+            .onReceive(
+                VideoDownloadManager.shared.$items
+                    .map { $0.filter { $0.status != .completed }.count }
+                    .removeDuplicates()
+            ) { newCount in
+                if activeVideoDownloadCount != newCount {
+                    activeVideoDownloadCount = newCount
+                }
+            }
             .onReceive(dataManager.isForeignFiltersExpandedChanges) { newValue in
                 guard isForeignFiltersExpanded != newValue else { return }
                 isForeignFiltersExpanded = newValue
@@ -449,8 +485,10 @@ struct ContentView: View {
             selection: tabSelection,
             filters: filtersView,
             userscripts: userscriptsView,
+            downloads: downloadsView,
             settings: settingsView,
             secondTabTitle: appMode == .basic ? "Extras" : "Userscripts",
+            downloadsBadgeCount: activeVideoDownloadCount,
             tabBarIdentity: appMode.rawValue,
             isBottomAccessoryEnabled: showBottomAccessory
         ) {
@@ -908,6 +946,31 @@ struct ContentView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+
+    @ViewBuilder
+    private var downloadsView: some View {
+        #if os(macOS)
+        CompatibleNavigationStack(requiresNavigationView: false) {
+            downloadsTabContent
+        }
+        #else
+        if #available(iOS 18.0, *) {
+            downloadsTabContent
+        } else {
+            CompatibleNavigationStack(requiresNavigationView: false) {
+                downloadsTabContent
+            }
+        }
+        #endif
+    }
+
+    private var downloadsTabContent: some View {
+        VideoDownloadsView(
+            downloadManager: VideoDownloadManager.shared,
+            openQueueToken: downloadsOpenQueueToken,
+            searchRequest: downloadsSearchRequest
+        )
     }
 
     private var settingsView: some View {

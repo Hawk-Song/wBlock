@@ -369,6 +369,18 @@ public enum WebExtensionRequestHandler {
             case "maybeStageFilterUpdates":
                 handleMaybeStageFilterUpdates(context: context)
                 return
+            case "getVideoSnifferState":
+                handleGetVideoSnifferState(context: context)
+                return
+            case "setVideoSnifferEnabled":
+                handleSetVideoSnifferEnabled(message: message!, context: context)
+                return
+            case "setVideoLongPressEnabled":
+                handleSetVideoLongPressEnabled(message: message!, context: context)
+                return
+            case "enqueueVideoDownload":
+                handleEnqueueVideoDownload(message: message!, context: context)
+                return
             case "logExtensionDiagnostic":
                 handleLogExtensionDiagnostic(message: message!, context: context)
                 return
@@ -895,6 +907,7 @@ public enum WebExtensionRequestHandler {
             let noAutoplayState = noAutoplayStatePayload(for: host, manager: manager)
             let cosmeticState = siteCosmeticFilteringStatePayload(for: host)
             let pageUserScripts = await pageUserScriptsPayload(for: urlString, refreshedDataManager: manager)
+            let videoSnifferState = videoSnifferStatePayload()
 
             reply(context, [
                 "ok": true,
@@ -905,6 +918,7 @@ public enum WebExtensionRequestHandler {
                 "noAutoplayState": noAutoplayState,
                 "cosmeticState": cosmeticState,
                 "pageUserScripts": pageUserScripts,
+                "videoSnifferState": videoSnifferState,
             ])
         }
     }
@@ -952,6 +966,17 @@ public enum WebExtensionRequestHandler {
             reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
             return
         }
+        if destination == "download-video" {
+            guard let request = videoDownloadRequest(from: message),
+                  let targetURL = VideoDownloadLink.appURL(for: request) else {
+                reply(context, ["ok": false, "error": "Invalid video download URL."])
+                return
+            }
+            VideoDownloadPendingQueue.append(request)
+            let opened = NSWorkspace.shared.open(targetURL)
+            reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+            return
+        }
         var components = URLComponents()
         components.scheme = "wblockapp"
         if destination == "site-overrides" {
@@ -959,6 +984,8 @@ public enum WebExtensionRequestHandler {
             if let host = (message["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
                 components.queryItems = [URLQueryItem(name: "host", value: host)]
             }
+        } else if destination == "downloads" {
+            components.host = VideoDownloadLink.downloadsTabHost
         } else {
             components.host = "open"
         }
@@ -2482,6 +2509,7 @@ public enum WebExtensionRequestHandler {
                 "dynamicScripts": dynamicScripts,
                 "noAutoplay": noAutoplay,
                 "globalPrivacyControl": globalPrivacyControl,
+                "videoSniffer": videoSnifferStatePayload(),
                 "removeParamDNR": dnrPayloads.removeParam,
                 "searchRedirects": filtersPaused
                     ? []
@@ -2492,6 +2520,93 @@ public enum WebExtensionRequestHandler {
             }
             reply(context, result)
         }
+    }
+
+    private static func videoSnifferStatePayload() -> [String: Any] {
+        let folders = VideoDownloadPreferences.loadSharedFolders()
+        let lastFolderID = VideoDownloadPreferences.lastFolderID()
+        let selectedFolderID = folders.contains(where: { $0.id == lastFolderID })
+            ? lastFolderID
+            : (folders.first?.id ?? VideoFolder.defaultFolderUUID)
+        let folderEntries: [[String: Any]] = folders.map { folder in
+            [
+                "id": folder.id.uuidString,
+                "name": folder.name,
+                "isDefault": folder.isDefault,
+                "selected": folder.id == selectedFolderID,
+            ]
+        }
+        return [
+            "ok": true,
+            "enabled": VideoDownloadPreferences.isSnifferEnabled(),
+            "longPressEnabled": VideoDownloadPreferences.isMobileLongPressEnabled(),
+            "defaultFolderId": selectedFolderID.uuidString,
+            "folders": folderEntries,
+        ]
+    }
+
+    private static func videoDownloadRequest(from message: [String: Any?]) -> VideoDownloadRequest? {
+        guard let rawURL = (message["downloadUrl"] as? String) ?? (message["url"] as? String) else {
+            return nil
+        }
+        let folderUUID = ((message["folderId"] as? String) ?? (message["folderID"] as? String))
+            .flatMap(UUID.init(uuidString:))
+        let request = VideoDownloadRequest(
+            title: (message["title"] as? String) ?? "",
+            downloadURL: rawURL,
+            audioURL: message["audioUrl"] as? String,
+            posterURL: message["poster"] as? String ?? (message["posterUrl"] as? String),
+            sourcePageURL: message["pageUrl"] as? String ?? (message["sourcePageUrl"] as? String),
+            sourceHost: message["host"] as? String ?? (message["sourceHost"] as? String),
+            qualityLabel: message["qualityLabel"] as? String ?? (message["quality"] as? String),
+            referer: message["referer"] as? String,
+            userAgent: message["userAgent"] as? String,
+            folderID: folderUUID
+        )
+        return request.normalized()
+    }
+
+    private static func handleGetVideoSnifferState(context: NSExtensionContext) {
+        reply(context, videoSnifferStatePayload().mapValues { Optional($0) })
+    }
+
+    private static func handleSetVideoSnifferEnabled(message: [String: Any?], context: NSExtensionContext) {
+        let enabled = message["enabled"] as? Bool ?? true
+        VideoDownloadPreferences.setSnifferEnabled(enabled)
+        reply(context, videoSnifferStatePayload().mapValues { Optional($0) })
+    }
+
+    private static func handleSetVideoLongPressEnabled(message: [String: Any?], context: NSExtensionContext) {
+        let enabled = message["enabled"] as? Bool ?? false
+        VideoDownloadPreferences.setMobileLongPressEnabled(enabled)
+        reply(context, videoSnifferStatePayload().mapValues { Optional($0) })
+    }
+
+    private static func handleEnqueueVideoDownload(message: [String: Any?], context: NSExtensionContext) {
+        guard let request = videoDownloadRequest(from: message),
+              let appURL = VideoDownloadLink.appURL(for: request) else {
+            reply(context, ["ok": false, "error": "Invalid video download URL."])
+            return
+        }
+        if let folderID = request.folderID {
+            VideoDownloadPreferences.setLastFolderID(folderID)
+        }
+        VideoDownloadPendingQueue.append(request)
+
+        #if os(macOS)
+        let opened = NSWorkspace.shared.open(appURL)
+        reply(context, [
+            "ok": true,
+            "opened": opened,
+            "appUrl": appURL.absoluteString,
+        ])
+        #else
+        reply(context, [
+            "ok": true,
+            "opened": false,
+            "appUrl": appURL.absoluteString,
+        ])
+        #endif
     }
 
     private static func handleSetNoAutoplayEnabled(message: [String: Any?], context: NSExtensionContext) {

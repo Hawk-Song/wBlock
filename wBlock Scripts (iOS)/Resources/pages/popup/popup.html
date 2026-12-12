@@ -161,6 +161,42 @@
             </div>
         </div>
 
+        <div id="videos-section" class="section">
+            <div class="disclosure-row">
+                <button id="videos-toggle" class="disclosure" type="button" aria-expanded="false" aria-controls="videos-panel">
+                    <span id="videos-title" class="section-label">
+                        <svg class="section-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.25" width="12" height="9.5" rx="2"/><path d="M8 5.75v4.5M6.1 8.55 8 10.45l1.9-1.9"/></svg>
+                        <span data-i18n="popup_video_downloader">Video Downloader</span>
+                    </span>
+                    <span class="disclosure-meta">
+                        <span id="videos-count" class="value">0</span>
+                        <svg id="videos-chevron" class="chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                    </span>
+                </button>
+                <label class="switch" for="video-sniffer-toggle">
+                    <input id="video-sniffer-toggle" type="checkbox" checked aria-labelledby="videos-title" />
+                    <span class="slider" aria-hidden="true"></span>
+                </label>
+            </div>
+            <div id="videos-panel" class="disclosure-panel" hidden>
+                <div class="disclosure-panel-inner">
+                    <div id="videos-list" class="video-list" hidden></div>
+                    <div id="videos-empty" class="hint" data-i18n="popup_videos_empty">No downloadable videos detected on this page yet. Play the video and tap Rescan.</div>
+                    <div id="video-longpress-row" class="toggle-row video-sub-toggle" hidden>
+                        <div id="video-longpress-title" class="label" data-i18n="popup_video_longpress">Long-press video to download</div>
+                        <label class="switch" for="video-longpress-toggle">
+                            <input id="video-longpress-toggle" type="checkbox" aria-labelledby="video-longpress-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="video-panel-footer">
+                        <button id="videos-rescan" class="inline-link" type="button" data-i18n="popup_videos_rescan">Rescan</button>
+                        <button id="open-video-downloads" class="inline-link" type="button" data-i18n="popup_open_downloads">Open Downloads ›</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div id="userscript-commands" class="section" hidden></div>
 
         <div class="popup-actions">

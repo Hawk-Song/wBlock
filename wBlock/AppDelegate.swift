@@ -38,6 +38,10 @@ extension Notification.Name {
     static let wBlockSetAppModeRequest = Notification.Name("wBlockSetAppModeRequest")
     /// Deep-link from the Safari popover to Site Overrides (optional host string in `object`).
     static let wBlockOpenSiteOverridesRequest = Notification.Name("wBlockOpenSiteOverridesRequest")
+    /// Deep-link from the Safari popover or mobile overlay to queue a video download (`VideoDownloadRequest` in `object`).
+    static let wBlockDownloadVideoRequest = Notification.Name("wBlockDownloadVideoRequest")
+    /// Deep-link from the Safari popover to open the Downloads tab (optional `Bool` in `object` to focus Queue).
+    static let wBlockOpenDownloadsRequest = Notification.Name("wBlockOpenDownloadsRequest")
 }
 #if os(iOS)
 private struct UncheckedSendableBox<Value>: @unchecked Sendable {
