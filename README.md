@@ -166,6 +166,42 @@ Homebrew installs from [homebrew/cask](https://github.com/Homebrew/homebrew-cask
 
 On first launch, wBlock walks you through turning on its extensions in Safari.
 
+### Self-Built / Ad-Hoc macOS Install & Safari Extension Setup（自编译 / 云端构建版安装说明）
+
+If you install an Ad-Hoc signed macOS build (for example, `wBlock-macOS-universal.zip` downloaded from GitHub Actions Artifacts or built locally without a paid Apple Developer ID certificate), follow these steps so macOS Gatekeeper and Safari load `wBlock.app` and all 6 embedded Safari extensions cleanly:
+
+1. **Unzip & move to `/Applications`（解压并拖入应用程序）**
+   - Unzip the downloaded archive (GitHub Actions Artifacts wrap the file in an outer `.zip`, so extract twice to get `wBlock.app`) and move `wBlock.app` into `/Applications`. Do **not** launch it directly from `~/Downloads` (macOS App Translocation hides Safari extensions for translocated apps).
+
+2. **Clear macOS Gatekeeper quarantine & launch（解除下载隔离属性并启动）**
+   - Because Ad-Hoc builds are not notarized by Apple, macOS may show *"Apple could not verify 'wBlock' is free of malware…"*. Click **Done** (not *Move to Trash*), then run in Terminal:
+     ```sh
+     xattr -dr com.apple.quarantine /Applications/wBlock.app && open /Applications/wBlock.app
+     ```
+   - *(Alternatively, open **System Settings → Privacy & Security → Security → Open Anyway**, then still run `xattr -cr /Applications/wBlock.app` so embedded `.appex` plugins are not quarantined.)*
+
+3. **Allow Unsigned Extensions in Safari（在 Safari 中允许未签名扩展）**
+   - Open **Safari → Settings (`⌘,`) → Advanced** and check **Show features for web developers**（显示网页开发者功能）.
+   - In Safari's top menu bar, click **Develop → Allow Unsigned Extensions**（开发 → 允许未签名的扩展）and authenticate with your Mac password or Touch ID.
+   - *(Note: Safari automatically resets `Allow Unsigned Extensions` to off whenever Safari is fully quit and relaunched; re-enable it after restarting Safari.)*
+
+4. **If wBlock still does not appear in Safari → Settings → Extensions（若扩展列表未刷新，手动注册插件）**
+   - Register the app bundle and all nested `.appex` extensions with `LaunchServices` and `pluginkit`, then close and reopen **Safari → Settings (`⌘,`) → Extensions**:
+     ```sh
+     xattr -cr /Applications/wBlock.app
+     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/wBlock.app
+     for p in /Applications/wBlock.app/Contents/PlugIns/*.appex; do pluginkit -a "$p"; done
+     pluginkit -m -v | grep -i wblock
+     ```
+   - Enable **`wBlock Scripts`** and the content blockers in **Safari → Settings → Extensions**, and set website access to **Always Allow**（始终允许）.
+
+5. **Building locally from source on macOS（本机从源码构建）**
+   ```sh
+   WBE_SLICES=macos bash Packages/wblock-engine/scripts/build-xcframework.sh
+   open wBlock.xcodeproj
+   ```
+   - To package an Ad-Hoc signed macOS bundle without a paid Developer ID certificate (automatically stripping CloudKit entitlements via `wBlock/wBlock-DirectDistribution.entitlements`), run `scripts/package-adhoc-macos.sh <path/to/wBlock.app> <output.zip>`.
+
 ## How it works
 
 The app downloads filter lists and converts them with a custom Rust engine (`wblock-engine`) built around uBlock Origin filter syntax while staying compatible with AdGuard and ABP rules. Compiled rules pack dynamically across five content blockers (`wBlock 1` through `wBlock 5`), with oversized lists split automatically across slots. Safari compiles and applies them independently of the app. Site-scoped cosmetic hides compile straight into native Safari rules when exceptions allow, and `wBlock Scripts` handles Safari Declarative Net Request rules (up to 30,000 dynamic rules), scriptlets, procedural cosmetics, userscripts, UserCSS, and the Element Zapper.
