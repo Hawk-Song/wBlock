@@ -789,30 +789,24 @@ private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
         return Math.ceil(height);
         """
 
-        let measured: CGFloat? = await withCheckedContinuation { continuation in
-            webView.callAsyncJavaScript(
-                script,
-                arguments: [
-                    "hideFixedArg": hideFixedElements,
-                    "widthArg": Double(renderWidth)
-                ],
-                in: nil,
-                contentWorld: .defaultClient
-            ) { result in
-                switch result {
-                case .success(let value):
-                    if let number = value as? NSNumber {
-                        continuation.resume(returning: CGFloat(number.doubleValue))
-                    } else if let doubleVal = value as? Double {
-                        continuation.resume(returning: CGFloat(doubleVal))
-                    } else {
-                        continuation.resume(returning: nil)
-                    }
-                case .failure:
-                    continuation.resume(returning: nil)
-                }
+        let value = try? await webView.callAsyncJavaScript(
+            script,
+            arguments: [
+                "hideFixedArg": hideFixedElements,
+                "widthArg": Double(renderWidth)
+            ],
+            in: nil,
+            contentWorld: .defaultClient
+        )
+        let measured: CGFloat? = {
+            if let number = value as? NSNumber {
+                return CGFloat(number.doubleValue)
             }
-        }
+            if let doubleVal = value as? Double {
+                return CGFloat(doubleVal)
+            }
+            return nil
+        }()
 
         if let measured, measured.isFinite, measured >= PageSnapshotRenderer.minContentHeight {
             return measured

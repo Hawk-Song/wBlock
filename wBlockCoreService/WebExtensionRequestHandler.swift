@@ -999,13 +999,12 @@ public enum WebExtensionRequestHandler {
         } else if destination == "downloads" {
             components.host = VideoDownloadLink.downloadsTabHost
         } else if destination == "saved-pages" {
-            let pageID = (message["pageId"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .flatMap(UUID.init(uuidString:))
-            let exportIntent = (message["exportFormat"] as? String)?
+            let rawPageID = (message["pageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pageID = rawPageID.flatMap(UUID.init(uuidString:))
+            let rawExport = (message["exportFormat"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-                .flatMap(PageExportIntent.init(rawValue:))
+            let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
             let targetURL = SavedPageLink.appURL(pageID: pageID, exportIntent: exportIntent)
             let opened = NSWorkspace.shared.open(targetURL)
             reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
@@ -2702,10 +2701,10 @@ public enum WebExtensionRequestHandler {
             reply(context, ["ok": false, "error": "Missing saved page upload ID."])
             return
         }
-        let exportIntent = (message["exportFormat"] as? String)?
+        let rawExport = (message["exportFormat"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-            .flatMap(PageExportIntent.init(rawValue:))
+        let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
         do {
             let item = try SavedPageStorage.finishUpload(uploadID: uploadID)
             let appURL = SavedPageLink.appURL(pageID: item.id, exportIntent: exportIntent)
