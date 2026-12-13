@@ -115,6 +115,13 @@ echo "Verifying deep strict signature…"
 codesign --verify --deep --strict --verbose=2 "${STAGE_APP}"
 codesign -d --entitlements - "${STAGE_APP}" 2>&1 | head -n 40
 
+echo "Verifying AVKit linkage (ensuring _AVKit_SwiftUI is not referenced)…"
+otool -L "${STAGE_APP}/Contents/MacOS/wBlock" | grep -i avkit || true
+if nm -u "${STAGE_APP}/Contents/MacOS/wBlock" 2>/dev/null | grep -qF "14_AVKit_SwiftUI"; then
+  echo "ERROR: wBlock still references _AVKit_SwiftUI symbols!" >&2
+  exit 1
+fi
+
 mkdir -p "$(dirname "${OUT_ZIP}")"
 rm -f "${OUT_ZIP}"
 echo "Packaging ${OUT_ZIP}…"
