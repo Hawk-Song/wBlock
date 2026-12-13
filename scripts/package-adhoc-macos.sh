@@ -115,6 +115,14 @@ echo "Verifying deep strict signature…"
 codesign --verify --deep --strict --verbose=2 "${STAGE_APP}"
 codesign -d --entitlements - "${STAGE_APP}" 2>&1 | head -n 40
 
+echo "Verifying Apple Silicon (arm64-only) architecture…"
+binary_archs="$(lipo -archs "${STAGE_APP}/Contents/MacOS/wBlock")"
+echo "Detected architectures: ${binary_archs}"
+if [[ "${binary_archs}" != "arm64" ]]; then
+  echo "ERROR: Expected Apple Silicon arm64-only binary, got: ${binary_archs}" >&2
+  exit 1
+fi
+
 echo "Verifying AVKit linkage (ensuring _AVKit_SwiftUI is not referenced)…"
 otool -L "${STAGE_APP}/Contents/MacOS/wBlock" | grep -i avkit || true
 if nm -u "${STAGE_APP}/Contents/MacOS/wBlock" 2>/dev/null | grep -qF "14_AVKit_SwiftUI"; then
