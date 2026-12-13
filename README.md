@@ -168,7 +168,7 @@ On first launch, wBlock walks you through turning on its extensions in Safari.
 
 ### Self-Built / Ad-Hoc macOS Install & Safari Extension Setup（自编译 / 云端构建版安装说明）
 
-If you install an Ad-Hoc signed macOS build (for example, `wBlock-macOS-universal.zip` downloaded from GitHub Actions Artifacts or built locally without a paid Apple Developer ID certificate), follow these steps so macOS Gatekeeper and Safari load `wBlock.app` and all 6 embedded Safari extensions cleanly:
+If you install an Ad-Hoc signed Apple Silicon macOS build (for example, `wBlock-macOS-arm64.zip` downloaded from GitHub Actions Artifacts or built locally without a paid Apple Developer ID certificate), follow these steps so macOS Gatekeeper and Safari load `wBlock.app` and all 6 embedded Safari extensions cleanly:
 
 1. **Unzip & move to `/Applications`（解压并拖入应用程序）**
    - Unzip the downloaded archive (GitHub Actions Artifacts wrap the file in an outer `.zip`, so extract twice to get `wBlock.app`) and move `wBlock.app` into `/Applications`. Do **not** launch it directly from `~/Downloads` (macOS App Translocation hides Safari extensions for translocated apps).
