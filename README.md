@@ -202,24 +202,43 @@ If you install an Ad-Hoc signed Apple Silicon macOS build (for example, `wBlock-
    ```
    - To package an Ad-Hoc signed macOS bundle without a paid Developer ID certificate (automatically stripping CloudKit entitlements via `wBlock/wBlock-DirectDistribution.entitlements`), run `scripts/package-adhoc-macos.sh <path/to/wBlock.app> <output.zip>`.
 
-### Free Self-Signed iOS Edition (`wBlock-iOS-free.ipa`, $0 / No Paid Developer Account)（iPhone 零成本自签版说明）
+### Free Self-Signed iOS Edition (`wBlock Personal`, No Paid Developer Account)（iPhone 零成本自签版说明）
 
-If you want to run your own self-audited Safari Web Extension on iPhone (**Video Downloader + SingleFile Offline HTML + PDF/Long Image + Userscripts**) without paying $99/year for an Apple Developer account, use the **`wBlock-iOS-free.ipa`** artifact (`wBlock Personal`):
+If you want to run your own self-audited Safari Web Extension on iPhone (**Video Downloader + SingleFile Offline HTML + PDF/Long Image + Userscripts**) without paying $99/year for an Apple Developer account, build and install **`wBlock Personal`** (2 App IDs total):
 
 - **Best-of-both-worlds setup with App Store `wBlock`（与 App Store 官方版完美共存）**
   - Keep the **App Store official free `wBlock`** installed for the **5 pure Content Blockers** (`wBlock 1`–`5`, up to 750,000 ad-blocking rules, **zero** webpage-reading permissions, never expires), and leave official **`wBlock Scripts`** **OFF** in Safari.
-  - Install your own **`wBlock Personal`** (`wBlock-iOS-free.ipa`), which strips all other extensions and keeps **only `wBlock Scripts iOS.appex`** (**2 App IDs total** out of Apple's 10-App-ID free limit), uses bundle ID `skula.wBlock.personal`, display name **`wBlock Personal`**, and dedicated URL scheme **`wblockfree://`** so it never conflicts with App Store `wBlock` (`wblockapp://`).
+  - Install your own **`wBlock Personal`**, which strips all other extensions and keeps **only `wBlock Scripts iOS.appex`** (**2 App IDs total** out of Apple's 10-App-ID free limit), uses a dedicated personal Bundle ID, display name **`wBlock Personal`**, and isolated URL scheme **`wblockfree://`** so it never conflicts with App Store `wBlock` (`wblockapp://`).
   - Only your self-audited **`wBlock Personal`** extension receives Safari website access.
-- **Installing via SideStore (on-device Wi-Fi auto-refresh, $0)（通过 SideStore 安装与免电脑续签）**
-  1. Set up [SideStore](https://sidestore.io) once on your iPhone (initial pairing via Mac/PC + **LocalDevVPN** for on-device loopback refresh; add an Apple Shortcuts automation to auto-refresh over Wi-Fi every few days so the 7-day free certificate never expires).
-  2. Download **`wBlock-iOS-free-ipa`** from GitHub Actions Artifacts and extract `wBlock-iOS-free.ipa` into the iOS Files app.
-  3. Open **SideStore → My Apps → `+`** and select `wBlock-iOS-free.ipa`.
-  4. **Important:** When SideStore prompts about App Extensions, tap **Keep App Extensions**（保留应用扩展）so Safari receives `wBlock Personal` (uses only 2 App IDs total).
-  5. Open **iPhone Settings → Apps → Safari → Extensions**（iOS 17 及以下：**设置 → Safari → 扩展**）, enable **`wBlock Personal`**, and set **All Websites → Allow**.
-- **Packaging locally from an iOS device build:**
-  ```sh
-  bash scripts/package-free-ios-ipa.sh <path/to/Release-iphoneos/wBlock.app> wBlock-iOS-free.ipa
-  ```
+
+- **Option A (Recommended): 100% Pure Official Apple Xcode + Wi-Fi Auto-Refresh — Zero Third-Party Software（纯苹果官方 Xcode 零第三方软件方案）**
+  - Uses **only** Apple's official macOS & Xcode toolchain (`xcodebuild`, `xcrun devicectl`, `security`, `plutil`, `launchctl`) — no AltStore, no SideStore, no third-party VPN or signing binaries on iPhone or Mac.
+  - Generates a gitignored `wBlock-Personal.xcodeproj` & `.xcode-personal/` workspace without modifying `wBlock.xcodeproj` or any tracked file, strips all iCloud/CloudKit/App Group entitlements (`REGISTER_APP_GROUPS = NO`), and uses a local-only pasteboard handoff for SingleFile/PDF/Image.
+  1. **One-time setup:**
+     - Install **Xcode** from the Mac App Store, open **Xcode → Settings (`⌘,`) → Accounts**, and sign in with your regular Apple ID (free Personal Team).
+     - Enable **Developer Mode** on iPhone (**Settings → Privacy & Security → Developer Mode**; required by iOS for any self-built app).
+     - Plug your iPhone into your Mac via USB once, unlock it, and tap **Trust This Computer**.
+  2. **Build, sign, and install onto iPhone:**
+     ```sh
+     ./scripts/install-ios-personal-xcode.sh
+     ```
+     *(Prefer Xcode GUI? Run `./scripts/install-ios-personal-xcode.sh --open-xcode`, select your iPhone, pick your Personal Team in Signing & Capabilities, and press `⌘R`.)*
+  3. **Trust & enable in Safari on iPhone:**
+     - If prompted on first launch, open **Settings → General → VPN & Device Management**, tap your Apple ID, and tap **Trust**.
+     - Open **Settings → Apps → Safari → Extensions**（iOS 17 及以下：**设置 → Safari → 扩展**）, enable **`wBlock Personal`**, and set **All Websites → Allow**.
+  4. **Enable wireless Wi-Fi auto-refresh every 5 days (optional, 100% macOS built-in `launchd`):**
+     - In Xcode, open **Window → Devices and Simulators**, select your iPhone, and check **Connect via network**.
+     - Install the background LaunchAgent (checks every 12 hours; automatically renews over home Wi-Fi when 5+ days have elapsed, updating in place so all videos and saved pages stay intact):
+       ```sh
+       ./scripts/install-ios-personal-xcode.sh --install-auto-refresh
+       ```
+     - To remove the background LaunchAgent anytime: `./scripts/install-ios-personal-xcode.sh --uninstall-auto-refresh`.
+
+- **Option B: Self-Signable IPA (`wBlock-iOS-free.ipa`) for AltStore Classic / SideStore（第三方自签工具 IPA 方案）**
+  1. Download **`wBlock-iOS-free-ipa`** from GitHub Actions Artifacts (or package locally via `bash scripts/package-free-ios-ipa.sh <path/to/Release-iphoneos/wBlock.app> wBlock-iOS-free.ipa`).
+  2. Install with **AltStore Classic** (Wi-Fi refresh via AltServer on your Mac) or **SideStore** *(note: Apple removed `LocalDevVPN` from the App Store in December 2026, so SideStore now requires an alternative loopback setup such as WireGuard + EMProxy)*.
+  3. **Important:** When prompted about App Extensions, tap **Keep App Extensions**（保留应用扩展）so Safari receives `wBlock Personal` (uses only 2 App IDs total), then enable **`wBlock Personal`** in **iPhone Settings → Apps → Safari → Extensions**.
+
 
 ## How it works
 

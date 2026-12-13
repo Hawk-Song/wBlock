@@ -260,3 +260,68 @@ jobs:
           path: ${{ runner.temp }}/wBlock-iOS-free.ipa
           retention-days: 14
           if-no-files-found: error
+
+      - name: Verify personal Xcode iOS project build (2 App IDs)
+        run: |
+          set -euo pipefail
+          bash scripts/install-ios-personal-xcode.sh --list-devices
+          xcrun devicectl device info details --help | grep -q -- "--timeout"
+          bash scripts/install-ios-personal-xcode.sh --generate-only --team TEST123456
+          test -z "$(git status --porcelain)"
+          PERSONAL_DERIVED_DATA="$RUNNER_TEMP/personal-derived-data"
+          xcodebuild \
+            -project wBlock-Personal.xcodeproj \
+            -scheme wBlock \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PERSONAL_DERIVED_DATA" \
+            -clonedSourcePackagesDirPath "$DERIVED_DATA/SourcePackages" \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build-ios-personal.log"
+          if grep -E 'warning: .*is only available in (iOS|macOS) ' "$RUNNER_TEMP/build-ios-personal.log" | sort -u | grep .; then
+            echo "::error::Personal Xcode iOS build emitted availability warnings."
+            exit 1
+          fi
+          PERSONAL_APP="$PERSONAL_DERIVED_DATA/Build/Products/Release-iphoneos/wBlock.app"
+          PLUGINS="$(find "$PERSONAL_APP/PlugIns" -maxdepth 1 -name '*.appex' -exec basename {} \; | sort)"
+          if [[ "$PLUGINS" != "wBlock Scripts iOS.appex" ]]; then
+            echo "::error::Expected only 'wBlock Scripts iOS.appex' in PlugIns/, got: $PLUGINS"
+            exit 1
+          fi
+          test "$(lipo -archs "$PERSONAL_APP/wBlock")" = "arm64"
+          test "$(lipo -archs "$PERSONAL_APP/PlugIns/wBlock Scripts iOS.appex/wBlock Scripts iOS")" = "arm64"
+          if nm -u "$PERSONAL_APP/wBlock" 2>/dev/null | grep -qF "14_AVKit_SwiftUI"; then
+            echo "::error::Personal iOS build references _AVKit_SwiftUI!"
+            exit 1
+          fi
+          python3 - "$PERSONAL_APP" <<'PY'
+          import json
+          import pathlib
+          import plistlib
+          import sys
+
+          app = pathlib.Path(sys.argv[1])
+          with (app / "Info.plist").open("rb") as f:
+              app_pl = plistlib.load(f)
+          with (app / "PlugIns/wBlock Scripts iOS.appex/Info.plist").open("rb") as f:
+              ext_pl = plistlib.load(f)
+          manifest = json.loads((app / "PlugIns/wBlock Scripts iOS.appex/manifest.json").read_text(encoding="utf-8"))
+
+          assert app_pl["CFBundleIdentifier"] == "com.personal.test123456.wblock", app_pl["CFBundleIdentifier"]
+          assert app_pl["CFBundleDisplayName"] == "wBlock Personal", app_pl.get("CFBundleDisplayName")
+          assert app_pl["WBlockFreeSideloadMode"] is True
+          assert app_pl["WBlockURLScheme"] == "wblockfree"
+          schemes = [s for entry in app_pl.get("CFBundleURLTypes", []) for s in entry.get("CFBundleURLSchemes", [])]
+          assert schemes == ["wblockfree"], schemes
+
+          assert ext_pl["CFBundleIdentifier"] == "com.personal.test123456.wblock.wBlock-Scripts--iOS-", ext_pl["CFBundleIdentifier"]
+          assert ext_pl["CFBundleDisplayName"] == "wBlock Personal", ext_pl.get("CFBundleDisplayName")
+          assert ext_pl["WBlockFreeSideloadMode"] is True
+          assert ext_pl["WBlockURLScheme"] == "wblockfree"
+
+          assert manifest["name"] == "wBlock Personal", manifest.get("name")
+          assert manifest["version"] == app_pl["CFBundleShortVersionString"], (manifest.get("version"), app_pl.get("CFBundleShortVersionString"))
+          print("Verified wBlock-Personal.xcodeproj iOS build outputs successfully.")
+          PY
+
