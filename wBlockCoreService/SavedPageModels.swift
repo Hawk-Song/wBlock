@@ -7,6 +7,9 @@
 //
 
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 public enum PageExportIntent: String, Codable, CaseIterable, Hashable, Sendable {
     case pdf
@@ -69,19 +72,139 @@ public struct SavedPageItem: Codable, Identifiable, Equatable, Hashable, Sendabl
     }
 }
 
-/// Deep-link builder and parser for `wblockapp://saved-pages`,
-/// `wblockapp://saved-pages?id=<uuid>`, and `wblockapp://saved-pages?id=<uuid>&export=pdf|image`.
+/// Self-contained archived HTML handoff envelope transferred between the Safari
+/// Web Extension and the containing app via local-only expiring `UIPasteboard`
+/// when an iOS free-signed build has no granted App Group container.
+public struct SavedPagePasteboardHandoff: Codable, Equatable, Sendable {
+    public static let pasteboardType = "com.wblock.saved-page-handoff"
+    public static let handoffTTL: TimeInterval = 180
+
+    public let token: String
+    public let pageID: UUID
+    public let title: String
+    public let sourceURL: String
+    public let sourceHost: String?
+    public let fileName: String
+    public let resourceCount: Int
+    public let selectionOnly: Bool
+    public let viewportWidth: Int?
+    public let savedAt: Date
+    public let payloadData: Data
+    public let isCompressed: Bool
+
+    public init(
+        token: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+        pageID: UUID,
+        title: String,
+        sourceURL: String,
+        sourceHost: String?,
+        fileName: String,
+        resourceCount: Int,
+        selectionOnly: Bool,
+        viewportWidth: Int?,
+        savedAt: Date,
+        htmlData: Data
+    ) {
+        self.token = token
+        self.pageID = pageID
+        self.title = title
+        self.sourceURL = sourceURL
+        self.sourceHost = sourceHost
+        self.fileName = fileName
+        self.resourceCount = resourceCount
+        self.selectionOnly = selectionOnly
+        self.viewportWidth = viewportWidth
+        self.savedAt = savedAt
+
+        if let compressed = try? (htmlData as NSData).compressed(using: .lzfse) as Data,
+           compressed.count < htmlData.count {
+            self.payloadData = compressed
+            self.isCompressed = true
+        } else {
+            self.payloadData = htmlData
+            self.isCompressed = false
+        }
+    }
+
+    public func decodedHTMLData() throws -> Data {
+        let raw: Data
+        if isCompressed {
+            raw = try (payloadData as NSData).decompressed(using: .lzfse) as Data
+        } else {
+            raw = payloadData
+        }
+        guard !raw.isEmpty else {
+            throw SavedPageStorageError.invalidHTMLFile
+        }
+        guard Int64(raw.count) <= SavedPageStorage.maxArchiveBytes else {
+            throw SavedPageStorageError.payloadTooLarge
+        }
+        return raw
+    }
+
+    public func encodedEnvelope() throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try encoder.encode(self)
+    }
+
+    public static func decodedEnvelope(from data: Data) throws -> SavedPagePasteboardHandoff {
+        let decoder = PropertyListDecoder()
+        return try decoder.decode(SavedPagePasteboardHandoff.self, from: data)
+    }
+
+    #if os(iOS)
+    @discardableResult
+    public static func writeToPasteboard(_ handoff: SavedPagePasteboardHandoff) throws -> String {
+        let data = try handoff.encodedEnvelope()
+        UIPasteboard.general.setItems(
+            [[pasteboardType: data]],
+            options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(handoffTTL),
+            ]
+        )
+        return handoff.token
+    }
+
+    public static func consumeFromPasteboard(expectedToken: String) -> SavedPagePasteboardHandoff? {
+        guard !expectedToken.isEmpty,
+              let data = UIPasteboard.general.data(forPasteboardType: pasteboardType),
+              let handoff = try? decodedEnvelope(from: data),
+              handoff.token == expectedToken else {
+            return nil
+        }
+        // Clear our temporary handoff payload so archived HTML never lingers on the clipboard.
+        UIPasteboard.general.setItems([], options: [:])
+        return handoff
+    }
+    #endif
+}
+
+/// Deep-link builder and parser for `<scheme>://saved-pages`,
+/// `<scheme>://saved-pages?id=<uuid>`, `<scheme>://saved-pages?id=<uuid>&export=pdf|image`,
+/// and optional `handoff=pasteboard&token=<token>` parameters.
 public enum SavedPageLink {
-    public static let scheme = "wblockapp"
+    public static var scheme: String { WBlockAppConfiguration.appURLScheme }
     public static let savedPagesHost = "saved-pages"
 
-    public static func appURL(pageID: UUID? = nil, exportIntent: PageExportIntent? = nil) -> URL {
+    public static func appURL(
+        pageID: UUID? = nil,
+        exportIntent: PageExportIntent? = nil,
+        pasteboardToken: String? = nil,
+        scheme customScheme: String? = nil
+    ) -> URL {
+        let resolvedScheme = customScheme ?? scheme
         var components = URLComponents()
-        components.scheme = scheme
+        components.scheme = resolvedScheme
         components.host = savedPagesHost
         var queryItems: [URLQueryItem] = []
         if let pageID {
             queryItems.append(URLQueryItem(name: "id", value: pageID.uuidString))
+        }
+        if let pasteboardToken, !pasteboardToken.isEmpty {
+            queryItems.append(URLQueryItem(name: "handoff", value: "pasteboard"))
+            queryItems.append(URLQueryItem(name: "token", value: pasteboardToken))
         }
         if let exportIntent {
             queryItems.append(URLQueryItem(name: "export", value: exportIntent.rawValue))
@@ -89,22 +212,33 @@ public enum SavedPageLink {
         if !queryItems.isEmpty {
             components.queryItems = queryItems
         }
-        return components.url ?? URL(string: "\(scheme)://\(savedPagesHost)")!
+        return components.url ?? URL(string: "\(resolvedScheme)://\(savedPagesHost)")!
     }
 
-    /// Returns `(matched: Bool, pageID: UUID?, exportIntent: PageExportIntent?)` so callers
-    /// can distinguish "not a saved-pages link" from "open saved-pages tab (with optional page ID and export intent)".
-    public static func parse(_ url: URL) -> (matched: Bool, pageID: UUID?, exportIntent: PageExportIntent?) {
-        guard url.scheme?.lowercased() == scheme,
+    /// Returns `(matched, pageID, exportIntent, pasteboardToken)` so callers can
+    /// distinguish "not a saved-pages link" from "open saved-pages tab" and consume
+    /// an optional local pasteboard handoff payload on free-signed iOS builds.
+    public static func parse(_ url: URL) -> (
+        matched: Bool,
+        pageID: UUID?,
+        exportIntent: PageExportIntent?,
+        pasteboardToken: String?
+    ) {
+        guard WBlockAppConfiguration.isAcceptedURLScheme(url.scheme),
               url.host?.lowercased() == savedPagesHost else {
-            return (false, nil, nil)
+            return (false, nil, nil, nil)
         }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let rawID = components?.queryItems?.first(where: { $0.name == "id" })?.value
+        let items = components?.queryItems ?? []
+        let rawID = items.first(where: { $0.name == "id" })?.value
         let pageID = rawID.flatMap(UUID.init(uuidString:))
-        let rawExport = components?.queryItems?.first(where: { $0.name == "export" })?.value?.lowercased()
+        let rawExport = items.first(where: { $0.name == "export" })?.value?.lowercased()
         let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
-        return (true, pageID, exportIntent)
+        let handoffKind = items.first(where: { $0.name == "handoff" })?.value?.lowercased()
+        let rawToken = items.first(where: { $0.name == "token" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pasteboardToken = (handoffKind == "pasteboard" && rawToken?.isEmpty == false) ? rawToken : nil
+        return (true, pageID, exportIntent, pasteboardToken)
     }
 }
 
@@ -186,6 +320,10 @@ public enum SavedPageStorage {
 
     public static func setContainerURLOverride(_ url: URL?) {
         containerOverride.set(url)
+    }
+
+    static var hasContainerURLOverride: Bool {
+        containerOverride.get() != nil
     }
 
     public static func baseDirectory(containerURL: URL? = nil) -> URL? {
@@ -446,21 +584,10 @@ public enum SavedPageStorage {
         try chunkBytes.write(to: chunkURL, options: .atomic)
     }
 
-    public static func finishUpload(
+    private static func assembleUploadLocked(
         uploadID: String,
-        containerURL: URL? = nil
-    ) throws -> SavedPageItem {
-        guard isValidUploadID(uploadID) else {
-            throw SavedPageStorageError.invalidUploadID
-        }
-        guard let uploadsDir = uploadsDirectory(containerURL: containerURL),
-              let archivesDir = archivesDirectory(containerURL: containerURL) else {
-            throw SavedPageStorageError.unavailableContainer
-        }
-
-        lock.lock()
-        defer { lock.unlock() }
-
+        uploadsDir: URL
+    ) throws -> (manifest: SavedPageUploadManifest, htmlData: Data) {
         let sessionDir = uploadsDir.appendingPathComponent(uploadID, isDirectory: true)
         defer {
             try? FileManager.default.removeItem(at: sessionDir)
@@ -491,6 +618,75 @@ public enum SavedPageStorage {
         guard !combined.isEmpty else {
             throw SavedPageStorageError.invalidHTMLFile
         }
+        return (manifest, combined)
+    }
+
+    /// Reassembles a staged chunked upload into a `SavedPagePasteboardHandoff` and
+    /// cleans up the extension's temporary upload directory without writing an orphan
+    /// archive file into the extension's private sandbox.
+    public static func assembleUploadForHandoff(
+        uploadID: String,
+        containerURL: URL? = nil
+    ) throws -> (item: SavedPageItem, handoff: SavedPagePasteboardHandoff) {
+        guard isValidUploadID(uploadID) else {
+            throw SavedPageStorageError.invalidUploadID
+        }
+        guard let uploadsDir = uploadsDirectory(containerURL: containerURL) else {
+            throw SavedPageStorageError.unavailableContainer
+        }
+
+        lock.lock()
+        let assembled = try {
+            defer { lock.unlock() }
+            return try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
+        }()
+
+        let pageID = UUID()
+        let relativeName = "\(pageID.uuidString).html"
+        let item = SavedPageItem(
+            id: pageID,
+            title: assembled.manifest.title,
+            sourceURL: assembled.manifest.sourceURL,
+            sourceHost: assembled.manifest.sourceHost,
+            fileName: assembled.manifest.fileName,
+            relativeFilePath: relativeName,
+            fileSizeBytes: Int64(assembled.htmlData.count),
+            resourceCount: assembled.manifest.resourceCount,
+            selectionOnly: assembled.manifest.selectionOnly,
+            viewportWidth: assembled.manifest.viewportWidth,
+            createdAt: assembled.manifest.savedAt
+        )
+        let handoff = SavedPagePasteboardHandoff(
+            pageID: pageID,
+            title: assembled.manifest.title,
+            sourceURL: assembled.manifest.sourceURL,
+            sourceHost: assembled.manifest.sourceHost,
+            fileName: assembled.manifest.fileName,
+            resourceCount: assembled.manifest.resourceCount,
+            selectionOnly: assembled.manifest.selectionOnly,
+            viewportWidth: assembled.manifest.viewportWidth,
+            savedAt: assembled.manifest.savedAt,
+            htmlData: assembled.htmlData
+        )
+        return (item, handoff)
+    }
+
+    public static func finishUpload(
+        uploadID: String,
+        containerURL: URL? = nil
+    ) throws -> SavedPageItem {
+        guard isValidUploadID(uploadID) else {
+            throw SavedPageStorageError.invalidUploadID
+        }
+        guard let uploadsDir = uploadsDirectory(containerURL: containerURL),
+              let archivesDir = archivesDirectory(containerURL: containerURL) else {
+            throw SavedPageStorageError.unavailableContainer
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let (manifest, combined) = try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
 
         try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
         let pageID = UUID()
@@ -527,11 +723,15 @@ public enum SavedPageStorage {
 
     public static func saveArchiveData(
         _ data: Data,
+        id: UUID = UUID(),
         title: String? = nil,
         sourceURL: String? = nil,
+        sourceHost: String? = nil,
         fileName: String? = nil,
         resourceCount: Int = 0,
         selectionOnly: Bool = false,
+        viewportWidth: Int? = nil,
+        savedAt: Date? = nil,
         containerURL: URL? = nil
     ) throws -> SavedPageItem {
         guard !data.isEmpty else {
@@ -554,14 +754,18 @@ public enum SavedPageStorage {
             ?? ""
         let resolvedTitle = sanitizeTitle(rawTitle, fallbackURL: resolvedURL)
         let resolvedFile = sanitizeFileName(fileName ?? "", fallbackTitle: resolvedTitle)
-        let resolvedHost = URL(string: resolvedURL)?.host
-        let resolvedDate = extracted.savedAt ?? Date()
+        let explicitHost = sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHost = (explicitHost?.isEmpty == false ? explicitHost : nil) ?? URL(string: resolvedURL)?.host
+        let resolvedDate = savedAt ?? extracted.savedAt ?? Date()
+        let sanitizedViewportWidth: Int? = viewportWidth.flatMap { width in
+            width >= 240 && width <= 4096 ? width : nil
+        }
 
         lock.lock()
         defer { lock.unlock() }
 
         try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
-        let pageID = UUID()
+        let pageID = id
         let relativeName = "\(pageID.uuidString).html"
         let destURL = archivesDir.appendingPathComponent(relativeName)
         try data.write(to: destURL, options: .atomic)
@@ -576,9 +780,11 @@ public enum SavedPageStorage {
             fileSizeBytes: Int64(data.count),
             resourceCount: max(0, resourceCount),
             selectionOnly: selectionOnly,
+            viewportWidth: sanitizedViewportWidth,
             createdAt: resolvedDate
         )
         var items = loadIndexLocked(containerURL: containerURL)
+        items.removeAll { $0.id == pageID }
         items.insert(item, at: 0)
         try saveIndexLocked(items, containerURL: containerURL)
         return item

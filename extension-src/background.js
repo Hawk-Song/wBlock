@@ -23,6 +23,26 @@
    */
   let engineTimestamp = 0;
   let configurationGeneration = 0;
+  let cachedAppScheme = "wblockapp";
+  const normalizeAppScheme = raw => {
+    if (typeof raw !== "string") return null;
+    const cleaned = raw.trim().toLowerCase();
+    return /^[a-z][a-z0-9+.-]{1,31}$/.test(cleaned) ? cleaned : null;
+  };
+  const updateCachedAppScheme = payload => {
+    if (!payload || typeof payload !== "object") return;
+    const candidate = normalizeAppScheme(payload.appScheme)
+      || normalizeAppScheme(payload.videoSniffer && payload.videoSniffer.appScheme)
+      || normalizeAppScheme(payload.videoSnifferState && payload.videoSnifferState.appScheme);
+    if (candidate) cachedAppScheme = candidate;
+  };
+  const isWBlockAppUrl = url => {
+    if (typeof url !== "string") return false;
+    const lowered = url.toLowerCase();
+    return lowered.startsWith(`${cachedAppScheme}://`)
+      || lowered.startsWith("wblockapp://")
+      || lowered.startsWith("wblockfree://");
+  };
   const CSS_RULES_PER_INSERT = 1000;
   // Queues scriptlet calls in the page (MAIN world) for the scriptlets/*.js
   // files injected right after; each file runs and removes its own queue.
@@ -2123,6 +2143,7 @@
           const scope = normalizeZapperScope(nativeRequest.hostname);
           if (scope) pendingZapperHosts.delete(scope);
         }
+        updateCachedAppScheme(response);
         const pauseReply = nativeRequest.action === "getPopupState" ? response?.pauseState : response;
         if (nativeRequest.action === "pauseBlocking"
           || nativeRequest.action === "resumeBlocking"
@@ -2413,13 +2434,14 @@
       };
       if (cleanTitle) nativeMessage.title = cleanTitle;
       const nativeResponse = await sendPriorityNativeMessage(nativeMessage).catch(() => null);
+      updateCachedAppScheme(nativeResponse);
       if (nativeResponse && nativeResponse.ok === true) {
         return { ok: true, openedBy: "native" };
       }
       const params = new URLSearchParams();
       params.set("location", parsedLocation.href);
       if (cleanTitle) params.set("title", cleanTitle);
-      const appURL = `wblockapp://subscribe?${params.toString()}`;
+      const appURL = `${cachedAppScheme}://subscribe?${params.toString()}`;
       try {
         if (browser.tabs && typeof browser.tabs.update === "function") {
           await browser.tabs.update(tabId, { url: appURL });
@@ -2598,12 +2620,13 @@
         qualityLabel: typeof message.video?.qualityLabel === "string" ? message.video.qualityLabel.slice(0, 32) : normalized.format
       };
       const nativeResp = await sendPriorityNativeMessage(nativeReq).catch(() => null);
+      updateCachedAppScheme(nativeResp);
       if (nativeResp && nativeResp.ok === true && nativeResp.opened === true) {
         return { ok: true, openedBy: "native" };
       }
-      const appUrl = (nativeResp && typeof nativeResp.appUrl === "string" && nativeResp.appUrl.startsWith("wblockapp://"))
+      const appUrl = (nativeResp && isWBlockAppUrl(nativeResp.appUrl))
         ? nativeResp.appUrl
-        : `wblockapp://download-video?url=${encodeURIComponent(normalized.downloadUrl)}&title=${encodeURIComponent(normalized.title)}`;
+        : `${cachedAppScheme}://download-video?url=${encodeURIComponent(normalized.downloadUrl)}&title=${encodeURIComponent(normalized.title)}`;
       if (typeof tabId === "number" && browser.tabs && typeof browser.tabs.update === "function") {
         await browser.tabs.update(tabId, { url: appUrl }).catch(() => {});
         return { ok: true, openedBy: "tab" };
@@ -2801,6 +2824,7 @@
           uploadId,
           ...(exportFormat ? { exportFormat } : {})
         });
+        updateCachedAppScheme(finishResp);
         if (!finishResp || finishResp.ok !== true) {
           return {
             ok: false,
@@ -2822,19 +2846,21 @@
       const pageId = typeof message.pageId === "string" ? message.pageId.slice(0, 64) : "";
       const rawExportFormat = typeof message.exportFormat === "string" ? message.exportFormat.toLowerCase() : "";
       const exportFormat = rawExportFormat === "pdf" || rawExportFormat === "image" ? rawExportFormat : "";
+      const explicitAppUrl = isWBlockAppUrl(message.appUrl) ? message.appUrl : "";
       const nativeResp = await sendPriorityNativeMessage({
         action: "openApp",
         destination: "saved-pages",
         ...(pageId ? { pageId } : {}),
         ...(exportFormat ? { exportFormat } : {})
       }).catch(() => null);
+      updateCachedAppScheme(nativeResp);
       const opened = Boolean(nativeResp && nativeResp.ok === true);
       const params = [];
       if (pageId) params.push(`id=${encodeURIComponent(pageId)}`);
       if (exportFormat) params.push(`export=${encodeURIComponent(exportFormat)}`);
-      const appUrl = params.length > 0
-        ? `wblockapp://saved-pages?${params.join("&")}`
-        : "wblockapp://saved-pages";
+      const appUrl = explicitAppUrl || (params.length > 0
+        ? `${cachedAppScheme}://saved-pages?${params.join("&")}`
+        : `${cachedAppScheme}://saved-pages`);
       return { ok: true, opened, appUrl };
     }
     if (message && message.action === "gmXmlhttpRequest") {
@@ -4520,6 +4546,7 @@
         ...(knownRPVersion ? { knownRemoveParamVersion: knownRPVersion } : {}),
         ...(knownBCVersion ? { knownBlockedCountVersion: knownBCVersion } : {})
       }).catch(() => null);
+      updateCachedAppScheme(raw);
       const valid = raw && raw.ok === true
         && raw.dynamicScripts && typeof raw.dynamicScripts === "object"
         && raw.noAutoplay && typeof raw.noAutoplay === "object"

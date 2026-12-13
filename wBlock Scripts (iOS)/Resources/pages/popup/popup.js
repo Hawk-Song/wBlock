@@ -538,10 +538,45 @@ async function startFilterUpdate() {
     }
 }
 
-// Hands a wblockapp:// URL to the page's tab. Navigating the popup itself works on
-// iPhone, but an iPad popover opens it as an empty new tab instead.
-async function openWBlockApp(host) {
-    const url = `wblockapp://${host}`;
+let currentAppScheme = 'wblockapp';
+
+function updateAppSchemeFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const raw = typeof payload.appScheme === 'string'
+        ? payload.appScheme
+        : (payload.videoSnifferState && typeof payload.videoSnifferState.appScheme === 'string'
+            ? payload.videoSnifferState.appScheme
+            : '');
+    const cleaned = raw.trim().toLowerCase();
+    if (/^[a-z][a-z0-9+.-]{1,31}$/.test(cleaned)) {
+        currentAppScheme = cleaned;
+    }
+}
+
+function isWBlockAppUrl(url) {
+    if (typeof url !== 'string') return false;
+    const lowered = url.toLowerCase();
+    return lowered.startsWith(`${currentAppScheme}://`)
+        || lowered.startsWith('wblockapp://')
+        || lowered.startsWith('wblockfree://');
+}
+
+// Hands a wBlock custom-scheme URL to the page's tab. Navigating the popup itself
+// works on iPhone, but an iPad popover opens it as an empty new tab instead.
+async function openWBlockApp(hostOrUrl, query = null) {
+    let url = isWBlockAppUrl(hostOrUrl) ? hostOrUrl : `${currentAppScheme}://${hostOrUrl}`;
+    if (query && typeof query === 'object') {
+        const params = new URLSearchParams();
+        for (const [key, value] of Object.entries(query)) {
+            if (value !== undefined && value !== null && String(value) !== '') {
+                params.set(key, String(value));
+            }
+        }
+        const qs = params.toString();
+        if (qs) {
+            url += (url.includes('?') ? '&' : '?') + qs;
+        }
+    }
     const tab = await getActiveTab();
     if (!hasTabId(tab)) {
         window.location.href = url;
@@ -553,10 +588,11 @@ async function openWBlockApp(host) {
 
 // macOS navigating a tab to a custom scheme shows a prompt, so the containing app
 // is launched by the native handler there. iPadOS can also report 'mac', and the
-// native handler declines on iOS, so any failure falls back to the wblockapp URL.
+// native handler declines on iOS, so any failure falls back to the custom URL scheme.
 async function openAppFromHeader() {
     if (await isMacPlatform()) {
         const response = await sendNativeMessage({ action: 'openApp' }).catch(() => null);
+        updateAppSchemeFromPayload(response);
         if (response && response.ok === true) {
             window.close();
             return;
@@ -571,6 +607,7 @@ async function openSiteOverridesFromFooter(targetHost) {
         const message = { action: 'openApp', destination: 'site-overrides' };
         if (cleanHost) message.host = cleanHost;
         const response = await sendNativeMessage(message).catch(() => null);
+        updateAppSchemeFromPayload(response);
         if (response && response.ok === true) {
             window.close();
             return;
@@ -583,6 +620,7 @@ async function openSiteOverridesFromFooter(targetHost) {
 async function openDownloadsFromPopup() {
     if (await isMacPlatform()) {
         const response = await sendNativeMessage({ action: 'openApp', destination: 'downloads' }).catch(() => null);
+        updateAppSchemeFromPayload(response);
         if (response && response.ok === true) {
             window.close();
             return;
@@ -591,7 +629,7 @@ async function openDownloadsFromPopup() {
     await openWBlockApp('downloads');
 }
 
-async function openSavedPagesFromPopup(pageId = '', exportFormat = '') {
+async function openSavedPagesFromPopup(pageId = '', exportFormat = '', explicitAppUrl = '') {
     const normalizedExport = exportFormat === 'pdf' || exportFormat === 'image' ? exportFormat : '';
     if (await isMacPlatform()) {
         const response = await sendNativeMessage({
@@ -600,10 +638,15 @@ async function openSavedPagesFromPopup(pageId = '', exportFormat = '') {
             ...(pageId ? { pageId } : {}),
             ...(normalizedExport ? { exportFormat: normalizedExport } : {}),
         }).catch(() => null);
+        updateAppSchemeFromPayload(response);
         if (response && response.ok === true) {
             window.close();
             return;
         }
+    }
+    if (isWBlockAppUrl(explicitAppUrl)) {
+        await openWBlockApp(explicitAppUrl);
+        return;
     }
     const query = {};
     if (pageId) query.id = pageId;
@@ -630,12 +673,13 @@ async function enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFol
     if (selectedFolderId) nativePayload.folderId = selectedFolderId;
 
     const response = await sendNativeMessage(nativePayload).catch(() => null);
+    updateAppSchemeFromPayload(response);
     if (response && response.ok === true && response.opened === true) {
         window.close();
         return;
     }
-    if (response && typeof response.appUrl === 'string' && response.appUrl.startsWith('wblockapp://')) {
-        await openWBlockApp(response.appUrl.slice('wblockapp://'.length));
+    if (response && isWBlockAppUrl(response.appUrl)) {
+        await openWBlockApp(response.appUrl);
         return;
     }
     const params = new URLSearchParams();
@@ -1485,6 +1529,7 @@ async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
             saveToApp: isNativeExport ? true : currentSingleFileOptions.saveToApp,
             downloadInBrowser: isNativeExport ? false : currentSingleFileOptions.downloadInBrowser,
             blockExternalRequests: currentSingleFileOptions.removeScripts !== false,
+            autoOpenInApp: false,
         };
         const response = await browser.runtime.sendMessage({
             action: 'wblock:singlefile:savePage',
@@ -1500,7 +1545,13 @@ async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
                         : t('popup_singlefile_opening_image', undefined, 'Opening image export in wBlock…'),
                     'success'
                 );
-                await openSavedPagesFromPopup(response.pageId, normalizedExport);
+                await openSavedPagesFromPopup(response.pageId, normalizedExport, response.appUrl || '');
+            } else if (!isNativeExport && response.savedToApp && response.handoff === 'pasteboard' && isWBlockAppUrl(response.appUrl)) {
+                setSingleFileStatus(
+                    t('popup_singlefile_saved', [sizeText], `Saved (${sizeText})`),
+                    'success'
+                );
+                await openWBlockApp(response.appUrl);
             } else {
                 setSingleFileStatus(
                     t('popup_singlefile_saved', [sizeText], `Saved (${sizeText})`),
@@ -3342,6 +3393,7 @@ async function refreshUi(options = {}) {
         page = { scripts: [], siteDisabled: false };
     } else if (batched.supported && batched.data) {
         const data = batched.data;
+        updateAppSchemeFromPayload(data);
         pauseState = normalizeBlockingPausedState(data.pauseState);
         if (data.videoSnifferState && typeof data.videoSnifferState === 'object') {
             videoSnifferState = normalizeVideoSnifferState(data.videoSnifferState);

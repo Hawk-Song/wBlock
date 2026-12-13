@@ -1763,6 +1763,9 @@ struct ContentModifiers: ViewModifier {
             .task {
                 await WBlockLaunchSetup.run()
                 await filterManager.waitUntilReady()
+                if WBlockAppConfiguration.isFreeSideloadMode && !dataManager.hasCompletedOnboarding {
+                    await dataManager.setHasCompletedOnboarding(true)
+                }
                 AppMode.seedIfNeeded(
                     hasCompletedOnboarding: dataManager.hasCompletedOnboarding,
                     hasCustomContent: AppMode.detectCustomContent(
@@ -1780,14 +1783,14 @@ struct ContentModifiers: ViewModifier {
             .onChangeCompat(of: dataManager.hasCompletedOnboarding) { oldValue, newValue in
                 if newValue && !oldValue {
                     showOnboardingSheet = false
-                } else if !newValue && oldValue {
+                } else if !newValue && oldValue && !WBlockAppConfiguration.isFreeSideloadMode {
                     // Onboarding was reset (e.g., from Settings), show onboarding again
                     showOnboardingSheet = true
                 }
             }
             #if os(iOS)
                 .onChangeCompat(of: scenePhase) { _, newPhase in
-                    if newPhase == .background && filterManager.hasUnappliedChanges {
+                    if newPhase == .background && filterManager.hasUnappliedChanges && !WBlockAppConfiguration.isFreeSideloadMode {
                         scheduleNotification(delay: 1)
                     }
                 }
@@ -1816,6 +1819,13 @@ struct ContentModifiers: ViewModifier {
     /// Determines which sheet (if any) should be shown on initial app load.
     /// Called only once after initial data load completes.
     private func updateSheetPresentation() {
+        if WBlockAppConfiguration.isFreeSideloadMode {
+            showOnboardingSheet = false
+            upgradeNoticeDue = false
+            UpgradeNotice.markSeen()
+            presentPendingFilterSubscriptionIfReady()
+            return
+        }
         if !dataManager.hasCompletedOnboarding {
             showOnboardingSheet = true
         }

@@ -80,7 +80,7 @@ public struct FilterListSubscriptionLink: Equatable, Hashable, Sendable {
                 return nil
             }
             acceptsURLAlias = false
-        case "wblockapp":
+        case _ where WBlockAppConfiguration.isAcceptedURLScheme(scheme):
             guard isSubscribeAction(host: components.host, trimmedPath: trimmedPath) else {
                 return nil
             }
@@ -121,7 +121,7 @@ public struct FilterListSubscriptionLink: Equatable, Hashable, Sendable {
             return nil
         }
         var components = URLComponents()
-        components.scheme = "wblockapp"
+        components.scheme = WBlockAppConfiguration.appURLScheme
         components.host = "subscribe"
         var items = [URLQueryItem(name: "location", value: encodedLocation)]
         if let cleanTitle = sanitizedTitle(title),

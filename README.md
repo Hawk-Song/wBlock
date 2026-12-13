@@ -202,6 +202,25 @@ If you install an Ad-Hoc signed Apple Silicon macOS build (for example, `wBlock-
    ```
    - To package an Ad-Hoc signed macOS bundle without a paid Developer ID certificate (automatically stripping CloudKit entitlements via `wBlock/wBlock-DirectDistribution.entitlements`), run `scripts/package-adhoc-macos.sh <path/to/wBlock.app> <output.zip>`.
 
+### Free Self-Signed iOS Edition (`wBlock-iOS-free.ipa`, $0 / No Paid Developer Account)（iPhone 零成本自签版说明）
+
+If you want to run your own self-audited Safari Web Extension on iPhone (**Video Downloader + SingleFile Offline HTML + PDF/Long Image + Userscripts**) without paying $99/year for an Apple Developer account, use the **`wBlock-iOS-free.ipa`** artifact (`wBlock Personal`):
+
+- **Best-of-both-worlds setup with App Store `wBlock`（与 App Store 官方版完美共存）**
+  - Keep the **App Store official free `wBlock`** installed for the **5 pure Content Blockers** (`wBlock 1`–`5`, up to 750,000 ad-blocking rules, **zero** webpage-reading permissions, never expires), and leave official **`wBlock Scripts`** **OFF** in Safari.
+  - Install your own **`wBlock Personal`** (`wBlock-iOS-free.ipa`), which strips all other extensions and keeps **only `wBlock Scripts iOS.appex`** (**2 App IDs total** out of Apple's 10-App-ID free limit), uses bundle ID `skula.wBlock.personal`, display name **`wBlock Personal`**, and dedicated URL scheme **`wblockfree://`** so it never conflicts with App Store `wBlock` (`wblockapp://`).
+  - Only your self-audited **`wBlock Personal`** extension receives Safari website access.
+- **Installing via SideStore (on-device Wi-Fi auto-refresh, $0)（通过 SideStore 安装与免电脑续签）**
+  1. Set up [SideStore](https://sidestore.io) once on your iPhone (initial pairing via Mac/PC + **LocalDevVPN** for on-device loopback refresh; add an Apple Shortcuts automation to auto-refresh over Wi-Fi every few days so the 7-day free certificate never expires).
+  2. Download **`wBlock-iOS-free-ipa`** from GitHub Actions Artifacts and extract `wBlock-iOS-free.ipa` into the iOS Files app.
+  3. Open **SideStore → My Apps → `+`** and select `wBlock-iOS-free.ipa`.
+  4. **Important:** When SideStore prompts about App Extensions, tap **Keep App Extensions**（保留应用扩展）so Safari receives `wBlock Personal` (uses only 2 App IDs total).
+  5. Open **iPhone Settings → Apps → Safari → Extensions**（iOS 17 及以下：**设置 → Safari → 扩展**）, enable **`wBlock Personal`**, and set **All Websites → Allow**.
+- **Packaging locally from an iOS device build:**
+  ```sh
+  bash scripts/package-free-ios-ipa.sh <path/to/Release-iphoneos/wBlock.app> wBlock-iOS-free.ipa
+  ```
+
 ## How it works
 
 The app downloads filter lists and converts them with a custom Rust engine (`wblock-engine`) built around uBlock Origin filter syntax while staying compatible with AdGuard and ABP rules. Compiled rules pack dynamically across five content blockers (`wBlock 1` through `wBlock 5`), with oversized lists split automatically across slots. Safari compiles and applies them independently of the app. Site-scoped cosmetic hides compile straight into native Safari rules when exceptions allow, and `wBlock Scripts` handles Safari Declarative Net Request rules (up to 30,000 dynamic rules), scriptlets, procedural cosmetics, userscripts, UserCSS, and the Element Zapper.

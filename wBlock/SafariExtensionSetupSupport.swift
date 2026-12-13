@@ -31,11 +31,15 @@ enum SafariExtensionSetupSupport {
         }
     }
 
+    private static var appBundleIdentifier: String {
+        Bundle.main.bundleIdentifier ?? "skula.wBlock"
+    }
+
     #if os(macOS)
-    static let scriptsExtensionIdentifier = "skula.wBlock.wBlock-Scripts"
+    static var scriptsExtensionIdentifier: String { "\(appBundleIdentifier).wBlock-Scripts" }
     static let currentPlatform: Platform = .macOS
     #elseif os(iOS)
-    static let scriptsExtensionIdentifier = "skula.wBlock.wBlock-Scripts--iOS-"
+    static var scriptsExtensionIdentifier: String { "\(appBundleIdentifier).wBlock-Scripts--iOS-" }
     static let currentPlatform: Platform = .iOS
     #endif
 

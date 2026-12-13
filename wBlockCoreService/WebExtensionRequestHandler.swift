@@ -923,6 +923,8 @@ public enum WebExtensionRequestHandler {
 
             reply(context, [
                 "ok": true,
+                "appScheme": WBlockAppConfiguration.appURLScheme,
+                "freeSideloadMode": WBlockAppConfiguration.isFreeSideloadMode,
                 "pauseState": pauseState,
                 "siteState": siteState,
                 "siteFilterLists": siteFilterLists,
@@ -962,6 +964,7 @@ public enum WebExtensionRequestHandler {
     }
 
     private static func handleOpenApp(message: [String: Any?], context: NSExtensionContext) {
+        let scheme = WBlockAppConfiguration.appURLScheme
         #if os(macOS)
         let destination = (message["destination"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if destination == "subscribe" {
@@ -971,26 +974,26 @@ public enum WebExtensionRequestHandler {
                       location: validatedLocation,
                       title: message["title"] as? String
                   ) else {
-                reply(context, ["ok": false, "error": "Invalid filter list subscription URL."])
+                reply(context, ["ok": false, "appScheme": scheme, "error": "Invalid filter list subscription URL."])
                 return
             }
             let opened = NSWorkspace.shared.open(targetURL)
-            reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+            reply(context, ["ok": opened, "appScheme": scheme, "error": opened ? nil : "Could not open wBlock."])
             return
         }
         if destination == "download-video" {
             guard let request = videoDownloadRequest(from: message),
                   let targetURL = VideoDownloadLink.appURL(for: request) else {
-                reply(context, ["ok": false, "error": "Invalid video download URL."])
+                reply(context, ["ok": false, "appScheme": scheme, "error": "Invalid video download URL."])
                 return
             }
             VideoDownloadPendingQueue.append(request)
             let opened = NSWorkspace.shared.open(targetURL)
-            reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+            reply(context, ["ok": opened, "appScheme": scheme, "error": opened ? nil : "Could not open wBlock."])
             return
         }
         var components = URLComponents()
-        components.scheme = "wblockapp"
+        components.scheme = scheme
         if destination == "site-overrides" {
             components.host = "site-overrides"
             if let host = (message["host"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
@@ -1007,16 +1010,20 @@ public enum WebExtensionRequestHandler {
             let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
             let targetURL = SavedPageLink.appURL(pageID: pageID, exportIntent: exportIntent)
             let opened = NSWorkspace.shared.open(targetURL)
-            reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+            reply(context, ["ok": opened, "appScheme": scheme, "error": opened ? nil : "Could not open wBlock."])
             return
         } else {
             components.host = "open"
         }
-        let targetURL = components.url ?? URL(string: "wblockapp://open")!
+        let targetURL = components.url ?? URL(string: "\(scheme)://open")!
         let opened = NSWorkspace.shared.open(targetURL)
-        reply(context, ["ok": opened, "error": opened ? nil : "Could not open wBlock."])
+        reply(context, ["ok": opened, "appScheme": scheme, "error": opened ? nil : "Could not open wBlock."])
         #else
-        reply(context, ["ok": false, "error": "Opening wBlock from the popup is unavailable on this platform."])
+        reply(context, [
+            "ok": false,
+            "appScheme": scheme,
+            "error": "Opening wBlock from the popup is unavailable on this platform.",
+        ])
         #endif
     }
 
@@ -2529,6 +2536,8 @@ public enum WebExtensionRequestHandler {
             let dnrPayloads = await dnrTask.value
             var result: [String: Any?] = [
                 "ok": true,
+                "appScheme": WBlockAppConfiguration.appURLScheme,
+                "freeSideloadMode": WBlockAppConfiguration.isFreeSideloadMode,
                 "dynamicScripts": dynamicScripts,
                 "noAutoplay": noAutoplay,
                 "globalPrivacyControl": globalPrivacyControl,
@@ -2561,6 +2570,7 @@ public enum WebExtensionRequestHandler {
         }
         return [
             "ok": true,
+            "appScheme": WBlockAppConfiguration.appURLScheme,
             "enabled": VideoDownloadPreferences.isSnifferEnabled(),
             "longPressEnabled": VideoDownloadPreferences.isMobileLongPressEnabled(),
             "defaultFolderId": selectedFolderID.uuidString,
@@ -2621,12 +2631,14 @@ public enum WebExtensionRequestHandler {
         reply(context, [
             "ok": true,
             "opened": opened,
+            "appScheme": WBlockAppConfiguration.appURLScheme,
             "appUrl": appURL.absoluteString,
         ])
         #else
         reply(context, [
             "ok": true,
             "opened": false,
+            "appScheme": WBlockAppConfiguration.appURLScheme,
             "appUrl": appURL.absoluteString,
         ])
         #endif
@@ -2706,6 +2718,28 @@ public enum WebExtensionRequestHandler {
             .lowercased()
         let exportIntent = rawExport.flatMap(PageExportIntent.init(rawValue:))
         do {
+            #if os(iOS)
+            if !WBlockAppConfiguration.isSharedAppGroupAvailable && !SavedPageStorage.hasContainerURLOverride {
+                let (item, handoff) = try SavedPageStorage.assembleUploadForHandoff(uploadID: uploadID)
+                let token = try SavedPagePasteboardHandoff.writeToPasteboard(handoff)
+                let appURL = SavedPageLink.appURL(
+                    pageID: item.id,
+                    exportIntent: exportIntent,
+                    pasteboardToken: token
+                )
+                reply(context, [
+                    "ok": true,
+                    "pageId": item.id.uuidString,
+                    "fileName": item.fileName,
+                    "fileSize": item.fileSizeBytes,
+                    "handoff": "pasteboard",
+                    "handoffToken": token,
+                    "appScheme": WBlockAppConfiguration.appURLScheme,
+                    "appUrl": appURL.absoluteString,
+                ])
+                return
+            }
+            #endif
             let item = try SavedPageStorage.finishUpload(uploadID: uploadID)
             let appURL = SavedPageLink.appURL(pageID: item.id, exportIntent: exportIntent)
             reply(context, [
@@ -2713,6 +2747,7 @@ public enum WebExtensionRequestHandler {
                 "pageId": item.id.uuidString,
                 "fileName": item.fileName,
                 "fileSize": item.fileSizeBytes,
+                "appScheme": WBlockAppConfiguration.appURLScheme,
                 "appUrl": appURL.absoluteString,
             ])
         } catch {

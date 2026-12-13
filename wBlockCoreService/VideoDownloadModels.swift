@@ -278,17 +278,17 @@ public enum VideoDownloadURLValidator {
     }
 }
 
-/// Encodes and decodes `wblockapp://download-video?...` deep links between the
+/// Encodes and decodes `<scheme>://download-video?...` deep links between the
 /// Safari Web Extension and the containing wBlock app.
 public enum VideoDownloadLink {
-    public static let scheme = "wblockapp"
+    public static var scheme: String { WBlockAppConfiguration.appURLScheme }
     public static let downloadHost = "download-video"
     public static let downloadsTabHost = "downloads"
 
-    public static func appURL(for request: VideoDownloadRequest) -> URL? {
+    public static func appURL(for request: VideoDownloadRequest, scheme customScheme: String? = nil) -> URL? {
         guard let normalized = request.normalized() else { return nil }
         var components = URLComponents()
-        components.scheme = scheme
+        components.scheme = customScheme ?? scheme
         components.host = downloadHost
         if let data = try? JSONEncoder().encode(normalized) {
             let payload = base64URLEncode(data)
@@ -313,7 +313,7 @@ public enum VideoDownloadLink {
     }
 
     public static func parse(_ url: URL) -> VideoDownloadRequest? {
-        guard url.scheme?.lowercased() == scheme,
+        guard WBlockAppConfiguration.isAcceptedURLScheme(url.scheme),
               url.host?.lowercased() == downloadHost,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let queryItems = components.queryItems else {

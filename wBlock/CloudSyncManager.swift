@@ -61,14 +61,14 @@ final class CloudSyncManager: ObservableObject {
     static let shared = CloudSyncManager()
 
     /// Check whether the running binary was signed with the iCloud entitlement.
-    /// Direct-distribution builds strip it to avoid AMFI rejection.
+    /// Direct-distribution and free self-signed iOS builds strip it to avoid AMFI/CloudKit failures.
     private static let hasCloudKitEntitlement: Bool = {
         #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
         let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-services" as CFString, nil)
         return value != nil
         #else
-        return true
+        return WBlockAppConfiguration.hasEmbeddedCloudKitEntitlement()
         #endif
     }()
 

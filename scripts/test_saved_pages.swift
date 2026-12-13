@@ -384,6 +384,122 @@ struct SavedPagesTestRunner {
             assertCheck(false, "PageSnapshotRenderer test threw unexpected error: \(error)")
         }
 
+        // 8. Free Sideload Mode (dynamic URL scheme, provisioning profile parser, pasteboard handoff)
+        do {
+            defer { WBlockAppConfiguration.setTestingOverrides(isFreeSideloadMode: nil, appURLScheme: nil) }
+            WBlockAppConfiguration.setTestingOverrides(isFreeSideloadMode: true, appURLScheme: "wblockfree")
+
+            let pageID = UUID()
+            let freeURL = SavedPageLink.appURL(
+                pageID: pageID,
+                exportIntent: .pdf,
+                pasteboardToken: "tok123456"
+            )
+            assertCheck(freeURL.scheme == "wblockfree", "SavedPageLink uses dynamic wblockfree scheme in free sideload mode")
+            let parsedFree = SavedPageLink.parse(freeURL)
+            assertCheck(
+                parsedFree.matched
+                    && parsedFree.pageID == pageID
+                    && parsedFree.exportIntent == .pdf
+                    && parsedFree.pasteboardToken == "tok123456",
+                "SavedPageLink round-trips wblockfree scheme, UUID, export intent, and pasteboard token"
+            )
+            let parsedLegacy = SavedPageLink.parse(URL(string: "wblockapp://saved-pages?id=\(pageID.uuidString)")!)
+            assertCheck(parsedLegacy.matched && parsedLegacy.pageID == pageID && parsedLegacy.pasteboardToken == nil, "SavedPageLink still accepts wblockapp scheme alongside custom scheme")
+
+            let videoReq = VideoDownloadRequest(title: "Free Video", downloadURL: "https://cdn.example.com/free.mp4")
+            let freeVideoURL = VideoDownloadLink.appURL(for: videoReq)
+            assertCheck(freeVideoURL?.scheme == "wblockfree", "VideoDownloadLink uses dynamic wblockfree scheme in free sideload mode")
+            assertCheck(freeVideoURL.flatMap(VideoDownloadLink.parse)?.downloadURL == "https://cdn.example.com/free.mp4", "VideoDownloadLink parses wblockfree deep links")
+
+            // Provisioning profile XML plist extraction from CMS-wrapped binary blob
+            let syntheticProfile = Data([0x30, 0x82, 0x01, 0x00]) + Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>Entitlements</key>
+              <dict>
+                <key>com.apple.security.application-groups</key>
+                <array>
+                  <string>group.skula.wBlock.personal.TEAM123</string>
+                </array>
+              </dict>
+            </dict>
+            </plist>
+            """.utf8) + Data([0x00, 0xFF, 0xDE, 0xAD])
+            let parsedEntitlements = WBlockAppConfiguration.parseProvisioningProfileEntitlements(from: syntheticProfile)
+            let groups = parsedEntitlements?["com.apple.security.application-groups"] as? [String]
+            assertCheck(
+                groups == ["group.skula.wBlock.personal.TEAM123"]
+                    && parsedEntitlements?["com.apple.developer.icloud-services"] == nil,
+                "parseProvisioningProfileEntitlements extracts App Groups from CMS-wrapped mobileprovision without iCloud"
+            )
+
+            // Chunked upload -> SavedPagePasteboardHandoff (LZFSE + binary plist) -> idempotent SavedPageManager.saveHandoff
+            let extTempDir = tempDir.appendingPathComponent("ext-sandbox", isDirectory: true)
+            let appTempDir = tempDir.appendingPathComponent("app-sandbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: extTempDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: appTempDir, withIntermediateDirectories: true)
+
+            let htmlText = "<!DOCTYPE html><html><head><title>Sideload Archive</title></head><body>" + String(repeating: "<p>Offline paragraph content for LZFSE compression.</p>", count: 200) + "</body></html>"
+            let htmlData = Data(htmlText.utf8)
+            try SavedPageStorage.beginUpload(
+                uploadID: "sf_handoff_01",
+                title: "Sideload Archive",
+                sourceURL: "https://example.com/sideload",
+                sourceHost: "example.com",
+                fileName: "Sideload Archive.html",
+                totalChunks: 1,
+                expectedTotalBytes: Int64(htmlData.count),
+                resourceCount: 4,
+                selectionOnly: false,
+                viewportWidth: 390,
+                containerURL: extTempDir
+            )
+            try SavedPageStorage.appendChunk(
+                uploadID: "sf_handoff_01",
+                chunkIndex: 0,
+                base64Data: htmlData.base64EncodedString(),
+                containerURL: extTempDir
+            )
+            let (stagedItem, handoff) = try SavedPageStorage.assembleUploadForHandoff(
+                uploadID: "sf_handoff_01",
+                containerURL: extTempDir
+            )
+            assertCheck(
+                handoff.isCompressed && handoff.payloadData.count < htmlData.count,
+                "SavedPagePasteboardHandoff LZFSE-compresses HTML archives"
+            )
+            assertCheck(
+                SavedPageStorage.loadIndex(containerURL: extTempDir).isEmpty,
+                "assembleUploadForHandoff leaves no orphan archive in extension sandbox"
+            )
+
+            let encoded = try handoff.encodedEnvelope()
+            let decoded = try SavedPagePasteboardHandoff.decodedEnvelope(from: encoded)
+            assertCheck(
+                decoded == handoff && (try decoded.decodedHTMLData()) == htmlData,
+                "SavedPagePasteboardHandoff binary plist round-trips exact HTML bytes"
+            )
+
+            let appManager = await MainActor.run { SavedPageManager(containerURL: appTempDir) }
+            let importedFirst = try await MainActor.run { try appManager.saveHandoff(decoded) }
+            let importedSecond = try await MainActor.run { try appManager.saveHandoff(decoded) }
+            let appPagesCount = await MainActor.run { appManager.pages.count }
+            let savedBytes = SavedPageStorage.fileURL(for: importedFirst, containerURL: appTempDir).flatMap { try? Data(contentsOf: $0) }
+            assertCheck(
+                importedFirst.id == stagedItem.id
+                    && importedSecond.id == stagedItem.id
+                    && appPagesCount == 1
+                    && importedFirst.viewportWidth == 390
+                    && savedBytes == htmlData,
+                "SavedPageManager.saveHandoff imports archive idempotently into main app sandbox"
+            )
+        } catch {
+            assertCheck(false, "Free sideload handoff test threw unexpected error: \(error)")
+        }
+
         print("All SingleFile Saved Pages & PDF/Image Export Swift checks passed")
     }
 }

@@ -243,7 +243,7 @@ struct wBlockApp: App {
             filterManager.pendingFilterSubscription = subscription
             return
         }
-        guard url.scheme?.lowercased() == "wblockapp" else { return }
+        guard WBlockAppConfiguration.isAcceptedURLScheme(url.scheme) else { return }
         #if os(iOS)
         if url.host == "update-filters" {
             pendingFilterUpdateRequest = true
@@ -263,9 +263,17 @@ struct wBlockApp: App {
         }
         let savedPageLink = SavedPageLink.parse(url)
         if savedPageLink.matched {
+            var resolvedPageID = savedPageLink.pageID
+            #if os(iOS)
+            if let token = savedPageLink.pasteboardToken,
+               let handoff = SavedPagePasteboardHandoff.consumeFromPasteboard(expectedToken: token),
+               let imported = try? SavedPageManager.shared.saveHandoff(handoff) {
+                resolvedPageID = imported.id
+            }
+            #endif
             SavedPageManager.shared.reloadFromDisk()
             let request = SavedPageNavigationRequest(
-                pageID: savedPageLink.pageID,
+                pageID: resolvedPageID,
                 exportIntent: savedPageLink.exportIntent
             )
             NotificationCenter.default.post(name: .wBlockOpenSavedPagesRequest, object: request)

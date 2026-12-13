@@ -1772,7 +1772,8 @@
         browser.runtime.sendMessage({
           action: "wblock:singlefile:openSavedPages",
           pageId: nativeResult.pageId || "",
-          exportFormat: isNativeDocExport ? options.exportFormat : undefined
+          exportFormat: isNativeDocExport ? options.exportFormat : undefined,
+          appUrl: nativeResult.appUrl
         }).then(resp => {
           if (!resp || resp.opened !== true) {
             window.location.href = nativeResult.appUrl;
@@ -1782,7 +1783,8 @@
         });
       };
 
-      if (savedToApp && isNativeDocExport) {
+      const isPasteboardHandoff = Boolean(nativeResult && nativeResult.handoff === "pasteboard");
+      if (savedToApp && (isNativeDocExport || isPasteboardHandoff) && options.autoOpenInApp !== false) {
         openInWBlock();
       }
 
@@ -1841,6 +1843,7 @@
         viewportWidth: result.viewportWidth,
         exportFormat: options.exportFormat,
         savedToApp,
+        handoff: isPasteboardHandoff ? "pasteboard" : null,
         pageId: nativeResult && nativeResult.pageId ? nativeResult.pageId : null,
         appUrl: nativeResult && nativeResult.appUrl ? nativeResult.appUrl : null
       };

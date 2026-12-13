@@ -837,4 +837,150 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     nativeMessages.some((m) => m.action === "openApp" && m.destination === "saved-pages"));
 }
 
+// ---------------------------------------------------------------------------
+// 4. Free Sideload Mode (iOS wblockfree:// scheme + pasteboard handoff URL)
+// ---------------------------------------------------------------------------
+{
+  const rawPopup = readRepo("wBlock Scripts (iOS)", "Resources", "pages", "popup", "popup.js");
+  const instrumented = rawPopup.replace(
+    "const load = refreshUi();",
+    "const load = globalThis.__popupLoadPromise = refreshUi();"
+  );
+  const elements = new Map();
+  const ids = [
+    "blocking-status", "enable-toggle", "site-enabled-toggle", "userscripts-site-toggle", "error",
+    "filter-update-status", "no-autoplay-site-row", "no-autoplay-site-toggle", "autoplay-override-meta",
+    "autoplay-override-text", "autoplay-override-reset", "filter-lists-section", "filter-lists-toggle",
+    "filter-lists-panel", "filter-lists-count", "filter-lists-list", "filter-lists-empty",
+    "cosmetic-site-row", "cosmetic-site-toggle", "cosmetic-override-meta", "cosmetic-override-text",
+    "cosmetic-override-reset", "site-overrides-footer", "site-overrides-summary", "open-site-overrides",
+    "paused-prompt", "paused-prompt-message", "paused-prompt-title", "resume-blocking", "site-host",
+    "update-filters", "userscript-commands", "userscripts-count", "userscripts-empty", "userscripts-list",
+    "userscripts-panel", "userscripts-section", "userscripts-toggle", "popup-body", "zapper-activate",
+    "zapper-clear", "zapper-count", "zapper-enabled-toggle", "zapper-rules", "zapper-rules-panel",
+    "zapper-rules-toggle", "videos-section", "videos-toggle", "videos-count", "video-sniffer-toggle",
+    "videos-panel", "videos-list", "videos-empty", "video-longpress-row", "video-longpress-toggle",
+    "videos-rescan", "open-video-downloads",
+    "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-selection",
+    "singlefile-save-pdf", "singlefile-save-image",
+    "singlefile-status", "singlefile-options-toggle", "singlefile-options-panel",
+    "sf-opt-save-app", "sf-opt-browser-dl", "sf-opt-remove-scripts", "sf-opt-remove-hidden",
+    "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-remove-frames", "open-saved-pages",
+  ];
+  for (const id of ids) elements.set(id, makeFakeElement(id.startsWith("sf-opt-") ? "input" : "div", id));
+  const tabUpdates = [];
+  const docListeners = new Map();
+  let nextSaveReply = {
+    ok: true,
+    byteLength: 400_000,
+    resourceCount: 5,
+    savedToApp: true,
+    handoff: "pasteboard",
+    pageId: "44444444-4444-4444-8444-444444444444",
+    appUrl: "wblockfree://saved-pages?id=44444444-4444-4444-8444-444444444444&handoff=pasteboard&token=abc123&export=pdf",
+  };
+  const browser = {
+    i18n: { getMessage: () => "" },
+    runtime: {
+      getPlatformInfo: async () => ({ os: "ios" }),
+      sendMessage: async (msg) => {
+        if (msg?.action === "wblock:popup:nativeMessage" && msg.message?.action === "getPopupState") {
+          return {
+            ok: true,
+            response: {
+              ok: true,
+              appScheme: "wblockfree",
+              freeSideloadMode: true,
+              pauseState: { paused: false, filtersPaused: false, userScriptsPaused: false, elementZapperPaused: false, resumeAvailable: false },
+              siteState: { disabled: false, whitelisted: false, allDisabled: false },
+              siteFilterLists: { ok: true, categories: [], lists: [] },
+              zapperState: { ok: true, rules: [], disabled: false },
+              noAutoplayState: { enabled: false, siteAllowed: false, globalEnabled: false, overrideState: "none" },
+              cosmeticState: { ok: true, enabled: true, globalEnabled: true, overrideState: "none" },
+              pageUserScripts: { userScripts: [], siteDisabled: false },
+              videoSnifferState: { appScheme: "wblockfree", enabled: true, longPressEnabled: false, folders: [], defaultFolderId: "" },
+            },
+          };
+        }
+        if (msg?.action === "wblock:singlefile:savePage") return nextSaveReply;
+        return { ok: true, response: { ok: false, appScheme: "wblockfree" } };
+      },
+    },
+    tabs: {
+      query: async () => [{ id: 22, active: true, windowId: 1, url: "https://example.com/mobile" }],
+      get: async () => ({ id: 22, active: true, windowId: 1, url: "https://example.com/mobile" }),
+      sendMessage: async () => ({ supported: true, ok: true, host: "example.com", visible: true }),
+      update: async (tabId, props) => { tabUpdates.push({ tabId, props }); },
+      onActivated: { addListener() {} },
+      onUpdated: { addListener() {} },
+    },
+    storage: {
+      local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+    },
+  };
+  const sandbox = {
+    browser, console, URL, URLSearchParams, Promise, Array, Boolean, Error, Map, Number, Object, RegExp, Set, String, Date,
+    setTimeout, clearTimeout,
+    getComputedStyle: () => ({ transitionDuration: "0s" }),
+    document: {
+      hidden: false, activeElement: null,
+      body: makeFakeElement("body"),
+      documentElement: makeFakeElement("html"),
+      scrollingElement: makeFakeElement("html"),
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => makeFakeElement(tag),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, []);
+        docListeners.get(type).push(fn);
+      },
+    },
+    CSS: { supports: () => false },
+    navigator: { userAgent: "iPhone", platform: "iPhone", maxTouchPoints: 5 },
+    innerWidth: 390, innerHeight: 844,
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    requestAnimationFrame: (fn) => fn(),
+    location: { search: "", href: "safari-web-extension://test/pages/popup/popup.html" },
+    close() {},
+    addEventListener() {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInContext(instrumented, vm.createContext(sandbox));
+  for (const fn of docListeners.get("DOMContentLoaded") || []) fn();
+  await sandbox.__popupLoadPromise;
+
+  // Save PDF in iOS Free Sideload Mode preserves wblockfree:// + handoff=pasteboard&token=abc123
+  elements.get("singlefile-save-pdf").dispatchEvent({ type: "click" });
+  await settle(15);
+  check("[popup.js iOS free mode] Save PDF navigates tab to exact wblockfree:// pasteboard handoff URL",
+    tabUpdates.some((u) => u.tabId === 22
+      && u.props?.url === "wblockfree://saved-pages?id=44444444-4444-4444-8444-444444444444&handoff=pasteboard&token=abc123&export=pdf"));
+
+  // Save Page (HTML) in iOS no-App-Group pasteboard handoff mode also opens wblockfree://
+  tabUpdates.length = 0;
+  nextSaveReply = {
+    ok: true,
+    byteLength: 300_000,
+    resourceCount: 3,
+    savedToApp: true,
+    handoff: "pasteboard",
+    pageId: "55555555-5555-4555-8555-555555555555",
+    appUrl: "wblockfree://saved-pages?id=55555555-5555-4555-8555-555555555555&handoff=pasteboard&token=htmltok",
+  };
+  elements.get("singlefile-save-page").dispatchEvent({ type: "click" });
+  await settle(15);
+  check("[popup.js iOS free mode] Save Page hands off HTML via wblockfree:// pasteboard URL when App Group is absent",
+    tabUpdates.some((u) => u.tabId === 22
+      && u.props?.url === "wblockfree://saved-pages?id=55555555-5555-4555-8555-555555555555&handoff=pasteboard&token=htmltok"));
+
+  // Open Saved Pages link uses wblockfree:// instead of wblockapp://
+  tabUpdates.length = 0;
+  elements.get("open-saved-pages").dispatchEvent({ type: "click" });
+  await settle(15);
+  check("[popup.js iOS free mode] Open Saved Pages uses wblockfree:// scheme",
+    tabUpdates.some((u) => u.tabId === 22 && u.props?.url === "wblockfree://saved-pages"));
+}
+
 suite.finish();

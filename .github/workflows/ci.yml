@@ -208,3 +208,55 @@ jobs:
         with:
           path: ${{ env.CACHED_BUILD_PATHS }}
           key: cas-release-${{ matrix.name }}-${{ needs.checks.outputs.cache_month }}-${{ github.run_id }}
+
+  ios-free-ipa:
+    needs: checks
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 25
+    name: build (iOS Free IPA)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the engine library
+        uses: ./.github/actions/wbe-xcframework
+
+      - name: Restore compilation cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CACHED_BUILD_PATHS }}
+          key: cas-release-iOS-Device-${{ needs.checks.outputs.cache_month }}-${{ github.run_id }}
+          restore-keys: cas-release-iOS-Device-${{ needs.checks.outputs.cache_month }}-
+
+      - name: Build iOS Device Release (arm64)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project wBlock.xcodeproj \
+            -scheme wBlock \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED_DATA" \
+            ARCHS=arm64 \
+            COMPILATION_CACHE_ENABLE_CACHING=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build-ios-device.log"
+          if grep -E 'warning: .*is only available in (iOS|macOS) ' "$RUNNER_TEMP/build-ios-device.log" | sort -u | grep .; then
+            echo "::error::Code needs a newer OS than the deployment target (see warnings above)."
+            exit 1
+          fi
+
+      - name: Package free self-signable iOS IPA (2 App IDs)
+        run: |
+          bash scripts/package-free-ios-ipa.sh \
+            "$DERIVED_DATA/Build/Products/Release-iphoneos/wBlock.app" \
+            "$RUNNER_TEMP/wBlock-iOS-free.ipa"
+
+      - name: Upload iOS Free IPA artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: wBlock-iOS-free-ipa
+          path: ${{ runner.temp }}/wBlock-iOS-free.ipa
+          retention-days: 14
+          if-no-files-found: error

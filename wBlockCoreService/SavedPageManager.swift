@@ -68,6 +68,29 @@ public final class SavedPageManager: ObservableObject {
         return item
     }
 
+    @discardableResult
+    public func saveHandoff(_ handoff: SavedPagePasteboardHandoff) throws -> SavedPageItem {
+        if let existing = page(withID: handoff.pageID) {
+            return existing
+        }
+        let htmlData = try handoff.decodedHTMLData()
+        let item = try SavedPageStorage.saveArchiveData(
+            htmlData,
+            id: handoff.pageID,
+            title: handoff.title,
+            sourceURL: handoff.sourceURL,
+            sourceHost: handoff.sourceHost,
+            fileName: handoff.fileName,
+            resourceCount: handoff.resourceCount,
+            selectionOnly: handoff.selectionOnly,
+            viewportWidth: handoff.viewportWidth,
+            savedAt: handoff.savedAt,
+            containerURL: containerURL
+        )
+        pages = SavedPageStorage.loadIndex(containerURL: containerURL)
+        return item
+    }
+
     public func rename(id: UUID, newTitle: String) {
         pages = SavedPageStorage.rename(id: id, newTitle: newTitle, containerURL: containerURL)
     }

@@ -465,6 +465,7 @@ final class SafariHealthMonitor: ObservableObject {
     }
 
     func refreshNow() async {
+        guard !WBlockAppConfiguration.isFreeSideloadMode else { return }
         guard !isQuerying else { return }
         isQuerying = true
         defer { isQuerying = false }
