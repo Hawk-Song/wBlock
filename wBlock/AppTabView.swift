@@ -1,9 +1,12 @@
 import SwiftUI
-import wBlockCoreService
 
 @MainActor
 final class AppTabSelection: ObservableObject {
-    @Published var value = WBlockAppConfiguration.isFreeSideloadMode ? 3 : 0
+    @Published var value: Int
+
+    init(initialValue: Int = 0) {
+        self.value = initialValue
+    }
 }
 
 /// Owns selection invalidation while keeping the supplied page values unchanged.

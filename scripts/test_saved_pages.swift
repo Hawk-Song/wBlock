@@ -478,8 +478,9 @@ struct SavedPagesTestRunner {
 
             let encoded = try handoff.encodedEnvelope()
             let decoded = try SavedPagePasteboardHandoff.decodedEnvelope(from: encoded)
+            let roundTrippedHTML = try decoded.decodedHTMLData()
             assertCheck(
-                decoded == handoff && (try decoded.decodedHTMLData()) == htmlData,
+                decoded == handoff && roundTrippedHTML == htmlData,
                 "SavedPagePasteboardHandoff binary plist round-trips exact HTML bytes"
             )
 

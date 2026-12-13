@@ -69,7 +69,9 @@ struct ContentView: View {
     @State private var recentlyDisabledForeignFilterIDs: Set<UUID> = []
     @State private var showingCapacityPopover = false
     // Only AppTabView observes selection. A tab click must not invalidate every row.
-    @State private var tabSelection = AppTabSelection()
+    @State private var tabSelection = AppTabSelection(
+        initialValue: WBlockAppConfiguration.isFreeSideloadMode ? 3 : 0
+    )
     private var selectedTab: Int {
         get { tabSelection.value }
         nonmutating set { tabSelection.value = newValue }
