@@ -3,7 +3,7 @@
     "message": "wBlock pe acest site"
   },
   "context_menu_zap_element": {
-    "message": "Elimină elementul",
+    "message": "Eliminator de elemente",
     "description": "Right-click context menu item that activates the Element Zapper on the clicked element."
   },
   "extension_name": {
@@ -274,6 +274,18 @@
     "message": "Blochează redarea automată",
     "description": "Section title for the Autoplay controls in the popup; on by default."
   },
+  "popup_youtube_quality": {
+    "message": "Calitate video YouTube"
+  },
+  "popup_youtube_wifi": {
+    "message": "Wi-Fi sau Ethernet"
+  },
+  "popup_youtube_mobile": {
+    "message": "Date celulare sau hotspot"
+  },
+  "popup_youtube_auto": {
+    "message": "Automat"
+  },
   "popup_autoplay_site": {
     "message": "Blochează redarea automată pe acest site",
     "description": "Label for the per-site autoplay switch; overrides the global default either way."
@@ -340,5 +352,284 @@
         "example": "3"
       }
     }
+  },
+  "zapper_button_clear_selection": {
+    "message": "Șterge selecția"
+  },
+  "zapper_button_show_panel": {
+    "message": "Afișează Element Zapper"
+  },
+  "popup_video_downloader": {
+    "message": "Video Downloader",
+    "description": "Section title for video sniffing and downloading in the popup."
+  },
+  "popup_videos_empty": {
+    "message": "No downloadable videos detected on this page yet. Play the video and tap Rescan.",
+    "description": "Empty state shown when no videos have been detected on the page."
+  },
+  "popup_videos_disabled": {
+    "message": "Video Downloader sniffing is turned off.",
+    "description": "Hint shown when video sniffing is toggled off."
+  },
+  "popup_video_longpress": {
+    "message": "Long-press video to download",
+    "description": "Toggle label for enabling mobile long-press video download menu."
+  },
+  "popup_videos_rescan": {
+    "message": "Rescan",
+    "description": "Button label to rescan the active page for video streams."
+  },
+  "popup_open_downloads": {
+    "message": "Open Downloads ›",
+    "description": "Link button opening the Downloads tab inside the wBlock app."
+  },
+  "popup_video_quality": {
+    "message": "Quality",
+    "description": "Accessibility label for video quality dropdown."
+  },
+  "popup_video_folder": {
+    "message": "Save to folder",
+    "description": "Accessibility label for video download folder dropdown."
+  },
+  "popup_video_download": {
+    "message": "Download",
+    "description": "Button label to download a detected video in wBlock."
+  },
+  "popup_video_copy": {
+    "message": "Copy",
+    "description": "Button label to copy the detected video stream URL."
+  },
+  "popup_video_copied": {
+    "message": "Copied",
+    "description": "Confirmation text shown briefly after copying a video URL."
+  },
+  "popup_video_pip": {
+    "message": "PiP",
+    "description": "Short button label to toggle Picture in Picture for the page video."
+  },
+  "popup_video_pip_aria": {
+    "message": "Picture in Picture",
+    "description": "Accessibility label for the Picture in Picture button."
+  },
+  "popup_error_video_download": {
+    "message": "Failed to send video to wBlock.",
+    "description": "Error shown when handing off a video download to wBlock fails."
+  },
+  "context_menu_singlefile_save_page": {
+    "message": "Save Page (SingleFile)",
+    "description": "macOS Safari context menu item to archive the entire page as a single HTML file."
+  },
+  "context_menu_singlefile_save_selection": {
+    "message": "Save Selection (SingleFile)",
+    "description": "macOS Safari context menu item to archive the selected content as a single HTML file."
+  },
+  "popup_singlefile_title": {
+    "message": "Save Page (SingleFile)",
+    "description": "Popup section title for SingleFile offline web page archiving."
+  },
+  "popup_singlefile_save_page": {
+    "message": "Save Page",
+    "description": "Primary button to save the complete webpage as a single HTML file."
+  },
+  "popup_singlefile_save_selection": {
+    "message": "Selection",
+    "description": "Secondary button to save only the currently selected portion of the webpage."
+  },
+  "popup_singlefile_options": {
+    "message": "Options",
+    "description": "Disclosure button for SingleFile archiving options."
+  },
+  "popup_singlefile_opt_save_app": {
+    "message": "Save to wBlock Library",
+    "description": "Option toggle to archive saved pages into the wBlock native offline library."
+  },
+  "popup_singlefile_opt_browser_dl": {
+    "message": "Also download .html file",
+    "description": "Option toggle to also download the single HTML file directly in Safari."
+  },
+  "popup_singlefile_opt_remove_scripts": {
+    "message": "Remove scripts & block network",
+    "description": "Option toggle to strip JavaScript and inject an offline-only CSP header."
+  },
+  "popup_singlefile_opt_remove_hidden": {
+    "message": "Remove hidden elements",
+    "description": "Option toggle to omit hidden DOM elements from the archive."
+  },
+  "popup_singlefile_opt_load_lazy": {
+    "message": "Load lazy images",
+    "description": "Option toggle to resolve lazy-loaded image attributes before archiving."
+  },
+  "popup_singlefile_opt_compress": {
+    "message": "Compress HTML",
+    "description": "Option toggle to strip comments and redundant inter-tag whitespace."
+  },
+  "popup_singlefile_opt_remove_frames": {
+    "message": "Remove iframes",
+    "description": "Option toggle to exclude embedded iframes from the archive."
+  },
+  "popup_singlefile_offline_hint": {
+    "message": "Self-contained single .html",
+    "description": "Footer caption inside SingleFile options."
+  },
+  "popup_open_saved_pages": {
+    "message": "Saved Pages ›",
+    "description": "Link button opening the Saved Pages library inside the wBlock app."
+  },
+  "popup_singlefile_saving": {
+    "message": "Saving page…",
+    "description": "Status message while archiving the page."
+  },
+  "popup_singlefile_saving_selection": {
+    "message": "Saving selection…",
+    "description": "Status message while archiving the selected content."
+  },
+  "popup_singlefile_saved": {
+    "message": "Saved ($SIZE$)",
+    "description": "Status message after saving a single-file archive.",
+    "placeholders": {
+      "size": {
+        "content": "$1"
+      }
+    }
+  },
+  "popup_singlefile_no_selection": {
+    "message": "Select some content on the page first.",
+    "description": "Error shown when clicking Save Selection without an active text selection."
+  },
+  "popup_singlefile_failed": {
+    "message": "Failed to save page.",
+    "description": "Generic error shown when archiving a page fails."
+  },
+  "singlefile_status_capturing": {
+    "message": "Saving page…",
+    "description": "In-page overlay status while archiving the page."
+  },
+  "singlefile_status_capturing_selection": {
+    "message": "Saving selection…",
+    "description": "In-page overlay status while archiving selected content."
+  },
+  "singlefile_status_archiving": {
+    "message": "Saving to wBlock…",
+    "description": "In-page overlay status while transferring HTML to wBlock native library."
+  },
+  "singlefile_status_saved_to_app": {
+    "message": "Saved to wBlock",
+    "description": "In-page overlay title when archived into wBlock native library."
+  },
+  "singlefile_status_saved": {
+    "message": "Page saved",
+    "description": "In-page overlay title when downloaded directly."
+  },
+  "singlefile_resources_unit": {
+    "message": "resources",
+    "description": "Unit label for inlined resource count in SingleFile overlay."
+  },
+  "singlefile_action_open_app": {
+    "message": "Open in wBlock",
+    "description": "Overlay action button to open saved page in wBlock app."
+  },
+  "singlefile_action_download_html": {
+    "message": "Download .html",
+    "description": "Overlay action button to download single-file HTML in Safari."
+  },
+  "singlefile_action_share": {
+    "message": "Share",
+    "description": "Overlay action button to invoke system share sheet with the HTML file."
+  },
+  "popup_singlefile_save_pdf": {
+    "message": "Save PDF",
+    "description": "Button label in popup to export the current webpage as a vector PDF."
+  },
+  "popup_singlefile_save_image": {
+    "message": "Save Image",
+    "description": "Button label in popup to export the current webpage as a full-page image."
+  },
+  "popup_singlefile_preparing_pdf": {
+    "message": "Preparing PDF…",
+    "description": "Popup status shown while capturing the page for PDF export."
+  },
+  "popup_singlefile_preparing_image": {
+    "message": "Preparing image…",
+    "description": "Popup status shown while capturing the page for full-page image export."
+  },
+  "popup_singlefile_opening_pdf": {
+    "message": "Opening PDF export in wBlock…",
+    "description": "Popup status shown when handing off captured page to wBlock PDF exporter."
+  },
+  "popup_singlefile_opening_image": {
+    "message": "Opening image export in wBlock…",
+    "description": "Popup status shown when handing off captured page to wBlock image exporter."
+  },
+  "singlefile_status_preparing_pdf": {
+    "message": "Preparing PDF…",
+    "description": "In-page overlay status while capturing the page for PDF export."
+  },
+  "singlefile_status_preparing_image": {
+    "message": "Preparing image…",
+    "description": "In-page overlay status while capturing the page for image export."
+  },
+  "singlefile_status_ready_pdf": {
+    "message": "Ready to export PDF",
+    "description": "In-page overlay title when captured page is ready for PDF export in wBlock."
+  },
+  "singlefile_status_ready_image": {
+    "message": "Ready to export image",
+    "description": "In-page overlay title when captured page is ready for image export in wBlock."
+  },
+  "singlefile_action_export_pdf": {
+    "message": "Export PDF in wBlock",
+    "description": "Overlay action button to open PDF export sheet in wBlock."
+  },
+  "singlefile_action_export_image": {
+    "message": "Export Image in wBlock",
+    "description": "Overlay action button to open full-page image export sheet in wBlock."
+  },
+  "context_menu_singlefile_save_pdf": {
+    "message": "Save Page as PDF",
+    "description": "macOS Safari context menu item to save the current webpage as a PDF."
+  },
+  "context_menu_singlefile_save_image": {
+    "message": "Save Page as Image",
+    "description": "macOS Safari context menu item to save the current webpage as a full-page image."
+  },
+  "context_menu_singlefile_save_reader": {
+    "message": "Save Article (Reader Mode)",
+    "description": "macOS Safari context menu item to extract and archive the main article using Readability."
+  },
+  "popup_singlefile_save_reader": {
+    "message": "Reader",
+    "description": "Popup button label to archive the current page in clean Readability article mode."
+  },
+  "popup_singlefile_saving_reader": {
+    "message": "Extracting article…",
+    "description": "Popup status shown while extracting the main article with Readability."
+  },
+  "popup_singlefile_not_readable": {
+    "message": "No readable article found on this page.",
+    "description": "Error shown when Readability cannot detect an article on the current page."
+  },
+  "popup_singlefile_opt_singlefilez": {
+    "message": "SingleFileZ ZIP (~30% smaller)",
+    "description": "Toggle label for SingleFileZ self-extracting ZIP HTML archive compression."
+  },
+  "popup_singlefile_opt_remove_unused": {
+    "message": "Remove unused CSS & fonts",
+    "description": "Toggle label for pruning unused CSS rules and font faces via single-file-core."
+  },
+  "popup_singlefile_opt_capture_hooks": {
+    "message": "Deep capture hooks (Shadow DOM)",
+    "description": "Toggle label for document_start MAIN-world capture hooks (Closed Shadow DOM, dynamic fonts)."
+  },
+  "singlefile_status_capturing_reader": {
+    "message": "Extracting article…",
+    "description": "In-page overlay status while archiving in Reader Mode."
+  },
+  "singlefile_status_compressing": {
+    "message": "Compressing SingleFileZ…",
+    "description": "In-page overlay status while packing SingleFileZ self-extracting ZIP archive."
+  },
+  "singlefile_badge_reader": {
+    "message": "Reader",
+    "description": "Badge text in overlay summary for Readability archives."
   }
 }

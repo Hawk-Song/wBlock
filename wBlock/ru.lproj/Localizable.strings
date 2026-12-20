@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "(%@ правил)";
 "%@ rules" = "%@ правил";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) исходных правил)";
 "(pending)" = "(ожидает)";
 "1." = "1.";
 "1h" = "1ч";
 "2." = "2.";
 "7d" = "7д";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) записей";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "Список фильтров для веб-сайтов на сербском, черногорском, хорватском и боснийском языках.";
 "A filter list with this name already exists." = "Список фильтров с таким именем уже существует.";
 "A filter list with this URL already exists in wBlock." = "Список фильтров с таким URL уже есть в wBlock.";
@@ -340,7 +334,6 @@
 "Keep All" = "Оставить все";
 "Keeps the app in portrait even if the device is rotated." = "Оставляет приложение в портретной ориентации, даже если устройство повёрнуто.";
 "Languages: %@" = "Языки: %@";
-"Languages: \\(languageSummary)" = "Языки: \\(languageSummary)";
 "last updated %@" = "обновлено %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "Строка %d не является допустимым правилом фильтра.";
@@ -366,7 +359,6 @@
 "Next" = "Далее";
 "next" = "следующее";
 "Next: %@" = "Далее: %@";
-"Next: \\(compactStatusLine)" = "Далее: \\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "Продвинутые правила не найдены, очистка движка фильтров";
 "No background run recorded" = "Нет записей о фоновом запуске";
 "No Content Available" = "Нет доступного содержимого";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "Настройки → Приложения → Safari → Расширения";
 "Setup Instructions" = "Инструкции по настройке";
 "Show Enabled Only" = "Показывать только включённые";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "Показан предпросмотр (\\(formatFileSize(previewLength)) из \\(formatFileSize(script.content.count)))";
 "Site Settings" = "Настройки сайта";
 "Size:" = "Размер:";
 "Skipped overlapping apply request" = "Пропущен перекрывающийся запрос на применение";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "Автообновление: %@";
 "That doesn't look like a filter list." = "Это не похоже на список фильтров.";
 "That name is already used by another filter list." = "Это имя уже используется другим списком фильтров.";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "Пользовательскому скрипту \\(bypassScript.name) требуется \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Title is required." = "Необходимо указать имя.";
 "Too many pending tasks" = "Слишком много ожидающих задач";
 "Trace" = "Трассировка";
-"Trust: \\(trust.capitalized)" = "Доверие: \\(trust.capitalized)";
 "Unable to access shared container" = "Нет доступа к общему контейнеру";
 "Unapplied Filter Changes" = "Непримененные изменения фильтров";
 "Unavailable" = "Недоступно";
@@ -570,7 +559,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Updating disabled sites..." = "Обновление отключенных сайтов...";
 "Updating…" = "Обновление…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "Шаблоны URL (\\(script.matches.count))";
 "URLs" = "URL-адреса";
 "Use existing iCloud setup?" = "Использовать существующую настройку iCloud?";
 "Use iCloud Setup" = "Использовать настройку iCloud";
@@ -587,8 +575,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Userstyles" = "Пользовательские стили";
 "v%@" = "v%@";
 "Version %@" = "Версия %@";
-"Version \\(filter.version)" = "Версия \\(filter.version)";
-"Version \\(script.version)" = "Версия \\(script.version)";
 "Vietnamese adblock filter list." = "Вьетнамский список фильтров блокировки рекламы.";
 "Delete Script" = "Удалить скрипт";
 "Delete Style" = "Удалить стиль";
@@ -602,7 +588,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "wBlock" = "wBlock";
 "wBlock filter update started." = "Обновление фильтров wBlock запущено.";
 "wBlock will fetch and enable the script automatically." = "wBlock автоматически загрузит и включит скрипт.";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "Мы нашли существующую конфигурацию wBlock в iCloud (\\(remoteConfigUpdatedAtText)). Можно пропустить начальную настройку и использовать ее.";
 "Web extension %@" = "Веб-расширение %@";
 "Whitelist" = "Список разрешённых";
 "Whitelisted" = "Разрешён";
@@ -1301,16 +1286,13 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Edit Redirect" = "Редактировать перенаправление";
 "No Regex Redirects" = "Нет Regex-перенаправлений";
 "No Matching Redirects" = "Нет подходящих перенаправлений";
-"Applied to Safari" = "Применено в Safari";
+"Saved" = "Сохранено";
 "Applying to Safari…" = "Применение в Safari…";
-"Apply Now" = "Применить сейчас";
 "Unapplied Changes" = "Неприменённые изменения";
 "Apply pending filter and redirect changes to Safari." = "Применить ожидающие изменения фильтров и перенаправлений в Safari.";
-"Changes apply automatically, or apply now to force a rebuild." = "Изменения применяются автоматически, либо нажмите «Применить сейчас» для принудительной пересборки.";
 "Filtering is paused" = "Фильтрация приостановлена";
 "Resume filtering to apply redirect rules in Safari." = "Возобновите фильтрацию, чтобы применить правила перенаправления в Safari.";
 "Could not save redirect rules" = "Не удалось сохранить правила перенаправления";
-"Safari Redirects" = "Перенаправления Safari";
 "Safari Address Bar" = "Адресная строка Safari";
 "Safari default" = "По умолчанию Safari";
 "Search Engine" = "Поисковая система";
@@ -1349,3 +1331,26 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Total" = "Всего";
 "URL Patterns" = "Шаблоны URL";
 "Applies To" = "Применяется к";
+"Same Match Pattern" = "Одинаковый шаблон";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "Эти перенаправления используют один и тот же шаблон. Для подходящего URL может сработать только одно из них.";
+"Delete List?" = "Удалить список?";
+"Delete Script?" = "Удалить скрипт?";
+"Delete Style?" = "Удалить стиль?";
+"Delete \"%@\"? This removes the list and cannot be undone." = "Удалить «%@»? Список будет удалён без возможности восстановления.";
+"Delete \"%@\"? This removes the script and cannot be undone." = "Удалить «%@»? Скрипт будет удалён без возможности восстановления.";
+"Delete \"%@\"? This removes the style and cannot be undone." = "Удалить «%@»? Стиль будет удалён без возможности восстановления.";
+"Priority" = "Приоритет";
+"Priority %d" = "Приоритет %d";
+"Higher numbers run first (1–999)." = "Большие значения срабатывают раньше (1–999).";
+"Prefix" = "Префикс";
+"Suffix" = "Суффикс";
+"Both" = "Оба";
+"Search redirect type" = "Тип перенаправления поиска";
+"Default Engine" = "Поисковик по умолчанию";
+"Keyword Search" = "Поиск по ключевому слову";
+"Keyword" = "Ключевое слово";
+"Keyword (e.g. wiki)" = "Ключевое слово (напр., wiki)";
+"Keyword position" = "Позиция ключевого слова";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "Перенаправляет запросы из адресной строки Safari, начинающиеся или заканчивающиеся ключевым словом (например, wiki запрос или запрос wiki). Правила с ключевым словом по умолчанию имеют приоритет 10, поэтому срабатывают раньше общего перенаправления поисковика.";
+"Pick a site to fill the keyword and search URL, or enter your own." = "Выберите сайт, чтобы заполнить ключевое слово и URL поиска, или введите свои.";
+"This keyword search redirect is already added." = "Это перенаправление поиска по ключевому слову уже добавлено.";

@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "(%@ regras)";
 "%@ rules" = "%@ regras";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) regras de origem)";
 "(pending)" = "(pendente)";
 "1." = "1.";
 "1h" = "1h";
 "2." = "2.";
 "7d" = "7d";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) entradas";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "Uma lista de filtros para sites em sérvio, montenegrino, croata e bósnio.";
 "A filter list with this name already exists." = "Já existe uma lista de filtros com este nome.";
 "A filter list with this URL already exists in wBlock." = "Uma lista de filtros com esta URL já existe no wBlock.";
@@ -340,7 +334,6 @@
 "Keep All" = "Manter todos";
 "Keeps the app in portrait even if the device is rotated." = "Mantém o app na vertical mesmo se o dispositivo for girado.";
 "Languages: %@" = "Idiomas: %@";
-"Languages: \\(languageSummary)" = "Idiomas: \\(languageSummary)";
 "last updated %@" = "última atualização %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "A linha %d não é uma regra de filtro válida.";
@@ -366,7 +359,6 @@
 "Next" = "Próximo";
 "next" = "próximo";
 "Next: %@" = "Próximo: %@";
-"Next: \\(compactStatusLine)" = "Próximo: \\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "Nenhuma regra avançada encontrada, limpando o motor de filtros";
 "No background run recorded" = "Nenhuma execução em segundo plano registrada";
 "No Content Available" = "Nenhum conteúdo disponível";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "Ajustes → Apps → Safari → Extensões";
 "Setup Instructions" = "Instruções de configuração";
 "Show Enabled Only" = "Mostrar apenas ativados";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "Mostrando prévia (\\(formatFileSize(previewLength)) de \\(formatFileSize(script.content.count)))";
 "Site Settings" = "Ajustes do site";
 "Size:" = "Tamanho:";
 "Skipped overlapping apply request" = "Solicitação de aplicação sobreposta ignorada";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "Atualização automática: %@";
 "That doesn't look like a filter list." = "Isso não parece uma lista de filtros.";
 "That name is already used by another filter list." = "Esse nome já está sendo usado por outra lista de filtros.";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "O script de usuário \\(bypassScript.name) requer o \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "Title is required." = "O nome é obrigatório.";
 "Too many pending tasks" = "Tarefas pendentes demais";
 "Trace" = "Rastreamento";
-"Trust: \\(trust.capitalized)" = "Confiança: \\(trust.capitalized)";
 "Unable to access shared container" = "Não é possível acessar o contêiner compartilhado";
 "Unapplied Filter Changes" = "Alterações de filtro não aplicadas";
 "Unavailable" = "Indisponível";
@@ -570,7 +559,6 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "Updating disabled sites..." = "Atualizando sites desativados...";
 "Updating…" = "Atualizando…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "Padrões de URL (\\(script.matches.count))";
 "URLs" = "URLs";
 "Use existing iCloud setup?" = "Usar configuração existente do iCloud?";
 "Use iCloud Setup" = "Usar configuração do iCloud";
@@ -587,8 +575,6 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "Userstyles" = "Estilos de usuário";
 "v%@" = "v%@";
 "Version %@" = "Versão %@";
-"Version \\(filter.version)" = "Versão \\(filter.version)";
-"Version \\(script.version)" = "Versão \\(script.version)";
 "Vietnamese adblock filter list." = "Lista vietnamita de filtros de bloqueio de anúncios.";
 "Delete Script" = "Excluir script";
 "Delete Style" = "Excluir estilo";
@@ -602,7 +588,6 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "wBlock" = "wBlock";
 "wBlock filter update started." = "A atualização dos filtros do wBlock foi iniciada.";
 "wBlock will fetch and enable the script automatically." = "O wBlock buscará e ativará o script automaticamente.";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "Encontramos uma configuração existente do wBlock no iCloud (\\(remoteConfigUpdatedAtText)). Você pode pular a configuração inicial e usar essa configuração.";
 "Web extension %@" = "Extensão web %@";
 "Whitelist" = "Lista de permissões";
 "Whitelisted" = "Na lista de permissões";
@@ -1301,16 +1286,13 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "Edit Redirect" = "Editar Redirecionamento";
 "No Regex Redirects" = "Nenhum Redirecionamento Regex";
 "No Matching Redirects" = "Nenhum Redirecionamento Correspondente";
-"Applied to Safari" = "Aplicado ao Safari";
+"Saved" = "Salvo";
 "Applying to Safari…" = "Aplicando ao Safari…";
-"Apply Now" = "Aplicar Agora";
 "Unapplied Changes" = "Alterações Não Aplicadas";
 "Apply pending filter and redirect changes to Safari." = "Aplique alterações pendentes de filtros e redirecionamentos ao Safari.";
-"Changes apply automatically, or apply now to force a rebuild." = "As alterações são aplicadas automaticamente, ou toque em Aplicar Agora para forçar uma recompilação.";
 "Filtering is paused" = "A filtragem está pausada";
 "Resume filtering to apply redirect rules in Safari." = "Retome a filtragem para aplicar regras de redirecionamento no Safari.";
 "Could not save redirect rules" = "Não foi possível salvar as regras de redirecionamento";
-"Safari Redirects" = "Redirecionamentos do Safari";
 "Safari Address Bar" = "Barra de Endereços do Safari";
 "Safari default" = "Padrão do Safari";
 "Search Engine" = "Buscador";
@@ -1349,3 +1331,26 @@ Para reativá-los, desative outros filtros grandes e aplique as alterações nov
 "Total" = "Total";
 "URL Patterns" = "Padrões de URL";
 "Applies To" = "Aplica-se a";
+"Same Match Pattern" = "Mesmo padrão de correspondência";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "Estes redirecionamentos usam o mesmo padrão. Apenas um pode redirecionar um URL correspondente.";
+"Delete List?" = "Excluir lista?";
+"Delete Script?" = "Excluir script?";
+"Delete Style?" = "Excluir estilo?";
+"Delete \"%@\"? This removes the list and cannot be undone." = "Excluir “%@”? Isso remove a lista e não pode ser desfeito.";
+"Delete \"%@\"? This removes the script and cannot be undone." = "Excluir “%@”? Isso remove o script e não pode ser desfeito.";
+"Delete \"%@\"? This removes the style and cannot be undone." = "Excluir “%@”? Isso remove o estilo e não pode ser desfeito.";
+"Priority" = "Prioridade";
+"Priority %d" = "Prioridade %d";
+"Higher numbers run first (1–999)." = "Números maiores têm prioridade (1–999).";
+"Prefix" = "Prefixo";
+"Suffix" = "Sufixo";
+"Both" = "Ambos";
+"Search redirect type" = "Tipo de redirecionamento de busca";
+"Default Engine" = "Buscador padrão";
+"Keyword Search" = "Busca por palavra-chave";
+"Keyword" = "Palavra-chave";
+"Keyword (e.g. wiki)" = "Palavra-chave (ex.: wiki)";
+"Keyword position" = "Posição da palavra-chave";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "Redireciona buscas da barra de endereços do Safari que começam ou terminam com a palavra-chave (por exemplo, wiki termo ou termo wiki). Regras por palavra-chave usam prioridade 10 por padrão para prevalecer sobre o redirecionamento geral do buscador.";
+"Pick a site to fill the keyword and search URL, or enter your own." = "Escolha um site para preencher a palavra-chave e a URL de busca, ou digite os seus.";
+"This keyword search redirect is already added." = "Este redirecionamento de busca por palavra-chave já foi adicionado.";

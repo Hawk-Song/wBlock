@@ -7,6 +7,8 @@ import Foundation
 public struct FilterListTooLargeError: Error, Equatable {
     public static let maxBytes = 64 << 20
     public static let maxRules = 1_000_000
+    /// Total lines (including comments/blank lines) allowed before preprocessing splits the list.
+    public static let maxLines = 2 * maxRules
     /// Rules all selected lists may add up to before Apply refuses, well
     /// past real setups and short of what the device's memory can't hold.
     #if os(iOS)
@@ -19,6 +21,10 @@ public struct FilterListTooLargeError: Error, Equatable {
 }
 
 public enum FilterDownloadProcessor {
+    /// Caps distinct unsupported `!#` directives remembered for logging so dedup stays O(1) per line.
+    public static let maxReportedStrippedDirectives = 32
+    /// Total budget for expanding all `!#include` directives of one list (below Apply's 60 s lease wait).
+    private static let includeExpansionTimeout: TimeInterval = IncludeResolver.maxExpansionDuration
     private actor IncludeFailureTracker {
         private(set) var failed = false
 
@@ -51,6 +57,8 @@ public enum FilterDownloadProcessor {
         let strippedDirectives: [String]
         /// The raw body for uBO-style delta updates. Nil for lists without `! Diff-Path:`.
         let baselineData: Data?
+        /// Only needed when the published bytes differ from the normalized input.
+        let unexpandedDigest: String?
     }
 
     public static func processAndPublish(
@@ -91,6 +99,7 @@ public enum FilterDownloadProcessor {
 
         let updatedFilter = expanded.filter
         let baselineData = expanded.baselineData
+        let normalizedDigest = expanded.unexpandedDigest ?? sourceSHA256
         let strippedDirectives = expanded.strippedDirectives
         let revisionStoreURL = containerURL.appendingPathComponent(
             PendingFilterUpdateRevisions.filename,
@@ -123,6 +132,7 @@ public enum FilterDownloadProcessor {
                         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                     }
                     if !filter.isCustom { FilterArtifactStorage.excludeFromBackup(fileURL) }
+                    FilterListNormalizedDigest.record(digest: normalizedDigest, for: filter, containerURL: containerURL)
                     if let baselineData {
                         do {
                             try FilterArtifactStorage.write(baselineData, to: baselineURL, sharingBlocksWith: fileURL)
@@ -158,10 +168,17 @@ public enum FilterDownloadProcessor {
         guard normalized.rawCount <= FilterListTooLargeError.maxRules else {
             throw FilterListTooLargeError(ruleCount: normalized.rawCount)
         }
+        var lineCount = 0
+        RuleText.forEachLine(
+            normalized.content, emptyLines: .keptPerScalar, limit: FilterListTooLargeError.maxLines + 1
+        ) { _ in lineCount += 1 }
+        guard lineCount <= FilterListTooLargeError.maxLines else {
+            throw FilterListTooLargeError(ruleCount: nil)
+        }
 
-        let finalContent: String
+        let expansion: String?
         if filter.isOptimizedBuiltin {
-            finalContent = normalized.content
+            expansion = nil
         } else {
             let includeFailureTracker = IncludeFailureTracker()
             let preprocessor = FilterPreprocessor(
@@ -171,10 +188,13 @@ public enum FilterDownloadProcessor {
                     await onIncludeFetchError?(url, statusCode)
                 }
             )
-            finalContent = await preprocessor.preprocess(
-                content: normalized.content,
-                listURL: sourceURL
-            )
+            let contentToExpand = normalized.content
+            expansion = try await withIncludeDeadline {
+                await preprocessor.preprocessIfNeeded(
+                    content: contentToExpand,
+                    listURL: sourceURL
+                )
+            }
             try Task.checkCancellation()
             guard !(await includeFailureTracker.failed) else {
                 throw ProcessingError.invalidContent
@@ -182,6 +202,7 @@ public enum FilterDownloadProcessor {
         }
 
         try Task.checkCancellation()
+        let finalContent = expansion ?? normalized.content
         guard FilterListContentValidator.appearsToBeFilterList(finalContent),
               let finalData = finalContent.data(using: .utf8) else {
             throw ProcessingError.invalidContent
@@ -194,7 +215,7 @@ public enum FilterDownloadProcessor {
             from: finalContent,
             sanitize: true
         )
-        let expandedRuleCount = FilterList.countRules(in: finalContent)
+        let expandedRuleCount = expansion.map(FilterList.countRules(in:)) ?? normalized.rawCount
         guard expandedRuleCount <= FilterListTooLargeError.maxRules else {
             throw FilterListTooLargeError(ruleCount: expandedRuleCount)
         }
@@ -213,8 +234,26 @@ public enum FilterDownloadProcessor {
             filter: updatedFilter,
             strippedDirectives: normalized.strippedDirectives,
             // Stored as the raw body, so the delta baseline keeps the exact input bytes.
-            baselineData: normalized.hasDiffMetadata ? data : nil
+            baselineData: normalized.hasDiffMetadata ? data : nil,
+            unexpandedDigest: expansion == nil ? nil : DigestSupport.sha256Hex(normalized.content)
         )
+    }
+
+    private static func withIncludeDeadline<T: Sendable>(
+        _ expand: @escaping @Sendable () async -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { await expand() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(includeExpansionTimeout * 1_000_000_000))
+                return nil
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let result = first else {
+                throw URLError(.timedOut)
+            }
+            return result
+        }
     }
 
     private static func normalize(
@@ -224,12 +263,14 @@ public enum FilterDownloadProcessor {
             throw ProcessingError.decodingFailed
         }
         var strippedDirectives: [String] = []
-        let content = FilterListContentProcessing.normalizedContent(from: rawContent) {
-            if !strippedDirectives.contains($0) { strippedDirectives.append($0) }
+        let (content, rawCount) = FilterListContentProcessing.normalize(from: rawContent) {
+            guard strippedDirectives.count < Self.maxReportedStrippedDirectives,
+                  !strippedDirectives.contains($0) else { return }
+            strippedDirectives.append($0)
         }
         return (
             content: content,
-            rawCount: FilterList.countRules(in: content),
+            rawCount: rawCount,
             strippedDirectives: strippedDirectives,
             hasDiffMetadata: FilterDiffUpdater.parseMetadata(from: rawContent) != nil
         )

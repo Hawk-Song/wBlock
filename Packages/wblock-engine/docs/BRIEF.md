@@ -80,6 +80,9 @@ Licensing: wBlock is GPL-3.0. uBO (GPL-3.0) and adblock-rust/brave resources
   "scriptlets": [[String]],// uBO scriptlet calls [name, args...]; background injects
                            // Resources/scriptlets/<name>.js in the MAIN world (CSP-exempt)
   "generichide": Bool,
+  "urlScoped": Bool,
+  "scriptlets_host_wide": Bool, // false when a `$document` exception for the host looks at
+                           // the URL: the scriptlets are then this page's only
   "engineTimestamp": Number,
   "disabled": Bool,
   "paused": Bool,

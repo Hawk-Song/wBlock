@@ -23,6 +23,25 @@ enum CloudSyncRegexRedirectPolicy {
     ) -> [RegexRedirectPreference.Rule]? {
         syncEnabled ? local : shared
     }
+
+    /// Baseline for merging rules when re-enabling redirect sync: keeps only rules from
+    /// the pre-opt-out baseline that still exist locally, so untouched rules adopt remote
+    /// deletions/disables while local edits and additions survive and local-only deletes
+    /// during opt-out still union with remote.
+    static func rejoinBaseline(
+        savedBaseline: [RegexRedirectPreference.Rule]?,
+        local: [RegexRedirectPreference.Rule]
+    ) -> [RegexRedirectPreference.Rule]? {
+        guard let savedBaseline else { return nil }
+        let localIDs = Set(local.map(\.id))
+        return savedBaseline.filter { localIDs.contains($0.id) }
+    }
+}
+
+enum CloudSyncPrivacyPolicy {
+    static func mergeGPC(local: Bool, baseline: Bool?, remote: Bool?) -> Bool {
+        local == (baseline ?? false) ? (remote ?? local) : local
+    }
 }
 
 /// Three-way reconciler for `RegexRedirectPreference.Rule` lists across devices.
@@ -34,9 +53,11 @@ enum CloudSyncRegexRedirectReconciler {
     ///   same built-in preset added independently on two devices) are deduplicated.
     static func merge(
         local: [RegexRedirectPreference.Rule],
-        baseline: [RegexRedirectPreference.Rule],
-        remote: [RegexRedirectPreference.Rule]
+        baseline: [RegexRedirectPreference.Rule]?,
+        remote: [RegexRedirectPreference.Rule]?
     ) -> [RegexRedirectPreference.Rule] {
+        guard let remote else { return local }
+        let baseline = baseline ?? []
         let localByID = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let baseByID = Dictionary(baseline.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let remoteByID = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })

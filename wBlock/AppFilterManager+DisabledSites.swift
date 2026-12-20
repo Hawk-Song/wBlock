@@ -14,39 +14,25 @@ private var dnrRefreshNeedsRerun = false
 private var dnrRefreshPendingDisabledSites: [String]?
 
 extension AppFilterManager {
-    /// Sets up an observer to automatically rebuild content blockers when disabled sites change
     func setupDisabledSitesObserver() {
-        // Store the last known disabled sites to detect changes.
         lastKnownDisabledSites = effectiveFilterDisabledSites()
-
-
         disabledSitesDirectoryMonitor.stop()
-        
 
         guard let directoryURL = dataManager.protobufDataDirectoryURL() else {
             Task {
                 await ConcurrentLogManager.shared.warning(
-                    .whitelist,
-                    LocalizedStrings.text("Disabled sites monitor unavailable (no protobuf data directory)"),
-                    metadata: [:]
-                )
+                    .whitelist, LocalizedStrings.text("Disabled sites monitor unavailable (no protobuf data directory)"), metadata: [:])
             }
             return
         }
 
-        guard disabledSitesDirectoryMonitor.start(directoryURL: directoryURL, onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                await self?.checkForDisabledSitesChanges()
-            }
-        }) else {
+        if !disabledSitesDirectoryMonitor.start(directoryURL: directoryURL, onChange: { [weak self] in
+            Task { @MainActor [weak self] in await self?.checkForDisabledSitesChanges() }
+        }) {
             Task {
                 await ConcurrentLogManager.shared.warning(
-                    .whitelist,
-                    LocalizedStrings.text("Failed to start disabled sites monitor"),
-                    metadata: ["directory": directoryURL.path]
-                )
+                    .whitelist, LocalizedStrings.text("Failed to start disabled sites monitor"), metadata: ["directory": directoryURL.path])
             }
-            return
         }
     }
 
@@ -56,6 +42,18 @@ extension AppFilterManager {
             master: dataManager.disabledSites,
             filterOnly: dataManager.filterDisabledSites
         )
+    }
+
+    nonisolated static func notifyDNRRulesChanged() {
+        #if os(macOS)
+        if SafariProcessAvailability.isSafariOrTechnologyPreviewRunning {
+            SFSafariApplication.dispatchMessage(
+                withName: "wblock:dnrRulesChanged",
+                toExtensionWithIdentifier: "skula.wBlock.wBlock-Scripts",
+                userInfo: ["action": "wblock:dnrRulesChanged"]
+            ) { _ in }
+        }
+        #endif
     }
 
     /// Rewrites the DNR rule files from the lists already on disk, so a
@@ -94,15 +92,7 @@ extension AppFilterManager {
                         groupIdentifier: GroupIdentifier.shared.value
                     )) != nil
                 }.value
-                #if os(macOS)
-                if lastSaved, SafariProcessAvailability.isSafariOrTechnologyPreviewRunning {
-                    SFSafariApplication.dispatchMessage(
-                        withName: "wblock:dnrRulesChanged",
-                        toExtensionWithIdentifier: "skula.wBlock.wBlock-Scripts",
-                        userInfo: ["action": "wblock:dnrRulesChanged"]
-                    ) { _ in }
-                }
-                #endif
+                if lastSaved { Self.notifyDNRRulesChanged() }
                 if !dnrRefreshNeedsRerun { break }
                 nextOverride = dnrRefreshPendingDisabledSites
                 dnrRefreshPendingDisabledSites = nil
@@ -196,100 +186,58 @@ extension AppFilterManager {
         }
     }
 
-    private func performFastDisabledSitesApply() async -> Bool {
-        let appliedSnapshot = effectiveFilterDisabledSites()
-        await MainActor.run {
-            self.isLoading = true
-            self.statusDescription = LocalizedStrings.text(
-                "Updating disabled sites...",
-                comment: "Disabled sites update status"
-            )
-        }
-        let disabledSites = appliedSnapshot
+    @discardableResult
+    func performFastDisabledSitesApply() async -> Bool {
+        let disabledSites = effectiveFilterDisabledSites()
+        isLoading = true
+        statusDescription = LocalizedStrings.text("Updating disabled sites...", comment: "Disabled sites update status")
         await ConcurrentLogManager.shared.info(
-            .whitelist, LocalizedStrings.text("Fast applying disabled sites changes without full conversion"),
-            metadata: [:])
+            .whitelist, LocalizedStrings.text("Fast applying disabled sites changes without full conversion"), metadata: [:])
 
-        // Refresh DNR rules alongside the content blocker update so Site Settings
-        // changes do not leave removeparam or blocked-count DNR rules stale.
         async let dnrRefresh = refreshDNRRules(disabledSites: disabledSites)
 
-        // Get all platform targets that need updating
         let currentPlatform = self.currentPlatform
-        let platformTargets = await Task.detached {
-            ContentBlockerTargetManager.shared.allTargets(forPlatform: currentPlatform)
-        }.value
+        let platformTargets = await Task.detached { ContentBlockerTargetManager.shared.allTargets(forPlatform: currentPlatform) }.value
 
-        let updateResult = await Self.fastUpdateDisabledSitesTargets(
-            platformTargets,
-            disabledSites: disabledSites
-        )
+        let updateResult = await Self.fastUpdateDisabledSitesTargets(platformTargets, disabledSites: disabledSites)
         let targetsToReload = updateResult.targetsToReload
         let updateFailureCount = updateResult.failures.count
         for failure in updateResult.failures {
             await ConcurrentLogManager.shared.error(
-                .whitelist,
-                LocalizedStrings.text("Failed to update disabled sites for blocker"),
-                error: failure.error,
-                metadata: ["blocker": failure.name]
-            )
+                .whitelist, LocalizedStrings.text("Failed to update disabled sites for blocker"),
+                error: failure.error, metadata: ["blocker": failure.name])
         }
 
         let reloadSummary = await Self.reloadDisabledSitesTargetsInParallel(targetsToReload)
         await dnrRefresh
-        let skippedCount = reloadSummary.skippedTargets
         let reloadTime = String(format: "%.2fs", Double(reloadSummary.reloadDurationMs) / 1000)
 
         let succeeded = updateFailureCount == 0 && reloadSummary.failedTargets == 0
+            && reloadSummary.reloadedTargets + reloadSummary.skippedTargets == platformTargets.count
 
-        await MainActor.run {
-            self.lastReloadTime = reloadTime
-            self.lastFastUpdateTime = reloadTime
-            self.fastUpdateCount += 1
-            self.isLoading = false
-            // Do not clear the dirty/error state on a partial update. The directory monitor
-            // will retry because lastKnownDisabledSites is advanced only on success.
-            self.hasError = !succeeded
-            self.lastApplySucceeded = succeeded
-            if !succeeded {
-                self.markNonSelectionChangesPending()
-            }
-
-            if succeeded {
-                self.statusDescription = LocalizedStrings.format(
-                    "Disabled sites updated successfully in %@ (fast update #%d)",
-                    comment: "Disabled sites update success status",
-                    reloadTime,
-                    self.fastUpdateCount
-                )
-            } else {
-                self.statusDescription = LocalizedStrings.format(
-                    "Updated %d/%d extensions in %@",
-                    comment: "Disabled sites partial update status",
-                    reloadSummary.reloadedTargets + reloadSummary.skippedTargets,
-                    targetsToReload.count + updateFailureCount,
-                    reloadTime
-                )
-            }
-        }
+        lastReloadTime = reloadTime
+        lastFastUpdateTime = reloadTime
+        fastUpdateCount += 1
+        isLoading = false
+        hasError = !succeeded
+        lastApplySucceeded = succeeded
+        if !succeeded { markNonSelectionChangesPending() }
+        statusDescription = succeeded
+            ? LocalizedStrings.format("Disabled sites updated successfully in %@ (fast update #%d)", comment: "Disabled sites update success status", reloadTime, fastUpdateCount)
+            : LocalizedStrings.format("Updated %d/%d extensions in %@", comment: "Disabled sites partial update status", reloadSummary.reloadedTargets + reloadSummary.skippedTargets, platformTargets.count, reloadTime)
 
         await ConcurrentLogManager.shared.info(
             .whitelist, LocalizedStrings.text("Fast disabled sites update completed"),
             metadata: [
-                "successCount": "\(reloadSummary.reloadedTargets)",
-                "totalCount": "\(targetsToReload.count)",
-                "updateFailureCount": "\(updateFailureCount)",
-                "skippedCount": "\(skippedCount)",
+                "successCount": "\(reloadSummary.reloadedTargets)", "totalCount": "\(targetsToReload.count)",
+                "updateFailureCount": "\(updateFailureCount)", "skippedCount": "\(reloadSummary.skippedTargets)",
                 "skippedNames": reloadSummary.skippedNames.joined(separator: ","),
-                "failedCount": "\(reloadSummary.failedTargets)",
-                "reloadTime": reloadTime,
+                "failedCount": "\(reloadSummary.failedTargets)", "reloadTime": reloadTime,
             ])
 
         if succeeded {
-            lastKnownDisabledSites = appliedSnapshot
-            // If a newer snapshot arrived during the update, immediately schedule one
-            // follow-up rather than publishing the intermediate snapshot as current.
-            if effectiveFilterDisabledSites() != appliedSnapshot {
+            lastKnownDisabledSites = disabledSites
+            if effectiveFilterDisabledSites() != disabledSites {
                 markNonSelectionChangesPending()
                 scheduleAutoApplyDebounce()
             }
@@ -297,7 +245,7 @@ extension AppFilterManager {
         return succeeded
     }
 
-    nonisolated private static func fastUpdateDisabledSitesTargets(
+    nonisolated static func fastUpdateDisabledSitesTargets(
         _ targets: [ContentBlockerTargetInfo],
         disabledSites: [String]
     ) async -> (targetsToReload: [ContentBlockerTargetInfo], failures: [(name: String, error: Error)]) {
@@ -308,7 +256,8 @@ extension AppFilterManager {
                 _ = try ContentBlockerService.fastUpdateDisabledSites(
                     groupIdentifier: GroupIdentifier.shared.value,
                     targetRulesFilename: targetInfo.rulesFilename,
-                    disabledSites: disabledSites
+                    disabledSites: disabledSites,
+                    includeAdvancedRules: false
                 )
                 return (index, Result<ContentBlockerTargetInfo, any Error>.success(targetInfo))
             } catch {

@@ -28,7 +28,10 @@ public actor FilterPatchCache {
 
     public init() {}
 
-    func download(_ url: URL, session: URLSession, timeout: TimeInterval) async throws -> (Data, URLResponse) {
+    func download(_ url: URL, session: URLSession, timeout: TimeInterval, requirePublicHTTPS: Bool = false) async throws -> (Data, URLResponse) {
+        if requirePublicHTTPS, !UserScriptDownloadRedirectDelegate.isPublicHTTPS(url) {
+            throw URLError(.unsupportedURL)
+        }
         let task: Task<(Data, URLResponse), Error>
         if let existing = downloads[url] {
             downloads[url]?.waiters += 1
@@ -37,7 +40,8 @@ public actor FilterPatchCache {
             task = Task {
                 let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
                 let (data, response) = try await FilterListFetchChain.loadBounded(
-                    request, session: session, maxBytes: FilterListTooLargeError.maxBytes
+                    request, session: session, maxBytes: FilterListTooLargeError.maxBytes,
+                    requirePublicHTTPS: requirePublicHTTPS
                 )
                 return (data, response as URLResponse)
             }
@@ -63,6 +67,30 @@ public actor FilterPatchCache {
 }
 
 public enum FilterListFetchChain {
+    /// Validators and delta baselines outlive an evicted source file. Neither
+    /// can establish "unchanged" until we have a usable local copy again.
+    public static func fetchList(
+        session: URLSession, filter: FilterList, containerURL: URL?,
+        etag: String?, lastModified: String?, timeout: TimeInterval,
+        patches: FilterPatchCache, hedgedFallback: Bool = false,
+        log: (@Sendable (String) async -> Void)? = nil
+    ) async throws -> FilterListFetchResult {
+        let baseline = containerURL.flatMap { directory -> URL? in
+            guard hasLocalSource(filter, in: directory) else { return nil }
+            return diffBaselineURL(for: filter, containerURL: directory)
+        }
+        return try await fetch(
+            session: session, primaryURL: filter.url, fallbackURLs: FilterListURLMirror.fallbackURLs(for: filter.url),
+            etag: baseline == nil ? nil : etag, lastModified: baseline == nil ? nil : lastModified,
+            timeout: timeout, diffBaselineURL: baseline, patches: patches, hedgedFallback: hedgedFallback, log: log)
+    }
+
+    static func hasLocalSource(_ filter: FilterList, in directory: URL) -> Bool {
+        let url = directory.appendingPathComponent(ContentBlockerIncrementalCache.localFilename(for: filter))
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
+        return attrs[.type] as? FileAttributeType == .typeRegular && (attrs[.size] as? Int ?? 0) > 0
+    }
+
     /// Raw copy of a list's last full download that advertised `! Diff-Path:`,
     /// which that list's next patch applies to.
     public static func diffBaselineURL(for filter: FilterList, containerURL: URL) -> URL {
@@ -180,11 +208,11 @@ public enum FilterListFetchChain {
                 }
                 continue
             }
-            if response.statusCode == 304 {
-                return FilterListFetchResult(data: data, response: response, sourceURL: url, servedFallback: false)
+            if response.statusCode == 304, etag?.isEmpty == false || lastModified?.isEmpty == false {
+                return FilterListFetchResult(data: data, response: response, sourceURL: response.url ?? url, servedFallback: false)
             }
             if isValidList(data, response) {
-                return FilterListFetchResult(data: data, response: response, sourceURL: url, servedFallback: false)
+                return FilterListFetchResult(data: data, response: response, sourceURL: response.url ?? url, servedFallback: false)
             }
             guard FilterUpdateResponseClassifier.isRetryable(statusCode: response.statusCode) || response.statusCode == 200 else {
                 lastError = URLError(.badServerResponse)
@@ -204,7 +232,7 @@ public enum FilterListFetchChain {
         request.httpShouldHandleCookies = false
         let (data, response) = try await load(request, session: session)
         guard isValidList(data, response) else { throw URLError(.badServerResponse) }
-        return FilterListFetchResult(data: data, response: response, sourceURL: url, servedFallback: true)
+        return FilterListFetchResult(data: data, response: response, sourceURL: response.url ?? url, servedFallback: true)
     }
 
     /// Tries each fallback in order and returns the first valid one. Once the
@@ -279,13 +307,26 @@ public enum FilterListFetchChain {
     }
 
     /// Streams a response in chunks and aborts the transfer immediately if the
-    /// declared or received size exceeds `maxBytes`.
+    /// declared or received size exceeds `maxBytes`. Redirect hops are always
+    /// validated: custom `allowRedirect` if supplied, otherwise public-HTTPS /
+    /// same-origin rules via `UserScriptDownloadRedirectDelegate` (plus peer-IP
+    /// checks on cross-host or public-HTTPS fetches).
     public static func loadBounded(
         _ request: URLRequest,
         session: URLSession,
-        maxBytes: Int
+        maxBytes: Int,
+        requirePublicHTTPS: Bool = false,
+        allowRedirect: (@Sendable (URL) -> Bool)? = nil
     ) async throws -> (Data, HTTPURLResponse) {
-        let delegate = BoundedDownloadDelegate(maxBytes: maxBytes)
+        if requirePublicHTTPS, let url = request.url, !UserScriptDownloadRedirectDelegate.isPublicHTTPS(url) {
+            throw URLError(.unsupportedURL)
+        }
+        let delegate = BoundedDownloadDelegate(
+            requestedURL: request.url,
+            maxBytes: maxBytes,
+            requirePublicHTTPS: requirePublicHTTPS,
+            allowRedirect: allowRedirect
+        )
         let task = session.dataTask(with: request)
         task.delegate = delegate
         return try await withTaskCancellationHandler {
@@ -301,16 +342,71 @@ public enum FilterListFetchChain {
         try await loadBounded(request, session: session, maxBytes: FilterListTooLargeError.maxBytes)
     }
 
-    private final class BoundedDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    final class BoundedDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private static let maxRedirects = 10
         private let maxBytes: Int
+        private let redirectGuard: UserScriptDownloadRedirectDelegate?
+        private let allowRedirect: (@Sendable (URL) -> Bool)?
         private let lock = NSLock()
         private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
         private var response: HTTPURLResponse?
         private var buffer = Data()
+        private var redirectCount = 0
         private var settled = false
 
-        init(maxBytes: Int) {
+        init(
+            requestedURL: URL? = nil,
+            maxBytes: Int,
+            requirePublicHTTPS: Bool = false,
+            allowRedirect: (@Sendable (URL) -> Bool)? = nil
+        ) {
             self.maxBytes = maxBytes
+            self.redirectGuard = requestedURL.map {
+                UserScriptDownloadRedirectDelegate(requestedURL: $0, requirePublicHTTPS: requirePublicHTTPS)
+            }
+            self.allowRedirect = allowRedirect
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            lock.lock()
+            redirectCount += 1
+            let exceeded = redirectCount > Self.maxRedirects
+            lock.unlock()
+            guard !exceeded, let url = request.url, url.user == nil, url.password == nil else {
+                completionHandler(nil)
+                return
+            }
+            let allowed: Bool
+            if let allowRedirect {
+                allowed = allowRedirect(url)
+            } else if let redirectGuard {
+                allowed = redirectGuard.allows(url)
+            } else {
+                allowed = UserScriptDownloadRedirectDelegate.isPublicHTTPS(url)
+            }
+            guard allowed else {
+                completionHandler(nil)
+                return
+            }
+            var sanitized = request
+            if response.url?.scheme?.lowercased() != url.scheme?.lowercased()
+                || response.url?.host?.lowercased() != url.host?.lowercased()
+                || response.url?.port != url.port {
+                for name in ["Authorization", "Cookie", "Proxy-Authorization"] {
+                    sanitized.setValue(nil, forHTTPHeaderField: name)
+                }
+            }
+            completionHandler(sanitized)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            redirectGuard?.urlSession(session, task: task, didFinishCollecting: metrics)
         }
 
         func start(task: URLSessionDataTask, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
@@ -390,6 +486,10 @@ public enum FilterListFetchChain {
                 finish(.failure(error))
                 return
             }
+            if redirectGuard?.hasDisallowedRemoteAddress == true {
+                finish(.failure(URLError(.resourceUnavailable)))
+                return
+            }
             lock.lock()
             let http = response
             let data = buffer
@@ -411,6 +511,10 @@ public enum FilterListFetchChain {
             return .failure(error)
         }
     }
+
+    /// Upper bound on how long a baseline's `Diff-Path` date or `Diff-Expires` can defer
+    /// asking the list's server, matching `parseExpiresInterval`'s 14-day ceiling.
+    private static let maxPatchDeferral: TimeInterval = 14 * 86_400
 
     /// Only HTTP 404 inside the patch validity window means "nopatch-yet" (the list has
     /// not changed since the baseline). Rate limits (429), forbidden (403), and server
@@ -445,7 +549,10 @@ public enum FilterListFetchChain {
         }
         guard let patchURL = FilterDiffUpdater.resolvePatchURL(metadata: metadata, listURL: result.sourceURL)
         else { return result }
-        guard let (data, response) = try? await patches.download(patchURL, session: session, timeout: timeout),
+        let crossHost = patchURL.host?.lowercased() != result.sourceURL.host?.lowercased()
+        guard let (data, response) = try? await patches.download(
+                patchURL, session: session, timeout: timeout, requirePublicHTTPS: crossHost
+              ),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               let patchText = String(data: data, encoding: .utf8),
@@ -481,23 +588,31 @@ public enum FilterListFetchChain {
 
         // uBO's "nopatch-yet" gate: the list and its patch ship together.
         if let availability, now < availability {
+            guard availability.timeIntervalSince(now) <= maxPatchDeferral else {
+                await log("patch is dated too far ahead (\(availability)); falling back to full fetch")
+                return nil
+            }
             await log("deferring patch fetch (expected at \(availability))")
             return .some(nil)
         }
         guard let patchURL = FilterDiffUpdater.resolvePatchURL(metadata: metadata, listURL: listURL) else { return nil }
+        let crossHost = patchURL.host?.lowercased() != listURL.host?.lowercased()
 
         let patchText: String
         do {
-            let (data, response) = try await patches.download(patchURL, session: session, timeout: timeout)
+            let (data, response) = try await patches.download(
+                patchURL, session: session, timeout: timeout, requirePublicHTTPS: crossHost
+            )
             guard let http = response as? HTTPURLResponse else { return nil }
             guard (200..<300).contains(http.statusCode) else {
                 // Within the validity window a 404 is "nopatch-yet"; non-404 errors
                 // (429/403/5xx) and expired windows fall back to a full fetch.
-                if shouldDeferMissingPatch(
+                let elapsedSinceAvailability = availability.map { now.timeIntervalSince($0) } ?? 0
+                if elapsedSinceAvailability < maxPatchDeferral, shouldDeferMissingPatch(
                     statusCode: http.statusCode,
                     hasAvailability: availability != nil,
                     diffExpiresSeconds: metadata.diffExpiresSeconds,
-                    elapsedSinceAvailability: availability.map { now.timeIntervalSince($0) } ?? 0
+                    elapsedSinceAvailability: elapsedSinceAvailability
                 ) {
                     await log("no patch yet (status \(http.statusCode)); deferring")
                     return .some(nil)
@@ -560,11 +675,10 @@ public enum FilterListNormalizedDigest {
         return "\(size)|\(modified.timeIntervalSince1970)"
     }
 
-    /// Call after the saved file holds `body`, so the identity names the bytes just written.
-    public static func record(body: Data, for filter: FilterList, containerURL: URL) {
+    /// Associate the normalized, unexpanded digest with the file just published.
+    static func record(digest: String, for filter: FilterList, containerURL: URL) {
         let fileURL = savedFileURL(for: filter, containerURL: containerURL)
         guard let saved = identity(of: fileURL) else { return }
-        let digest = DigestSupport.sha256Hex(FilterListContentProcessing.normalizedContent(from: String(decoding: body, as: UTF8.self)))
         try? "\(digest)|\(saved)".write(to: sidecarURL(for: filter, containerURL: containerURL), atomically: true, encoding: .utf8)
     }
 

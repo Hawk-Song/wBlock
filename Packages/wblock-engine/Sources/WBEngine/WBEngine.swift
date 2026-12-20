@@ -91,31 +91,29 @@ public enum WBEngine {
         public let capacity: Capacity?
         /// The engine's message for `capacity`, nil when the plan fits.
         public let capacityMessage: String?
+        /// Measured slot sizes from packing in target order, or empty when unpacked.
+        public let measuredSlots: [Capacity.Slot]
 
         public init(requestJSON: String, hasFileKeys: Bool = false, cancellation: Cancellation? = nil) throws {
             let payload = hasFileKeys ? requestJSON : Self.withFileKeys(requestJSON)
-            guard let raw = wbe_plan_new(payload, cancellation?.handle) else {
-                throw WBEngine.lastError()
-            }
+            guard let raw = wbe_plan_new(payload, cancellation?.handle) else { throw WBEngine.lastError() }
             // `raw` has no owner until `handle` is set, and a throw here skips
             // `deinit`, so it is freed on that path.
-            let capacity: Capacity?
-            let capacityMessage: String?
             do {
                 if let json = wbe_plan_capacity_json(raw) {
-                    capacity = try JSONDecoder().decode(Capacity.self, from: Data(String(cString: json).utf8))
-                    capacityMessage = wbe_plan_capacity_message(raw).map { String(cString: $0) }
+                    let decoded = try JSONDecoder().decode(Capacity.self, from: Data(String(cString: json).utf8))
+                    (capacity, capacityMessage, measuredSlots) = (decoded, wbe_plan_capacity_message(raw).map { String(cString: $0) }, decoded.slots)
                 } else {
-                    capacity = nil
-                    capacityMessage = nil
+                    let slots = try wbe_plan_measured_slots_json(raw).map {
+                        try JSONDecoder().decode([Capacity.Slot].self, from: Data(String(cString: $0).utf8))
+                    } ?? []
+                    (capacity, capacityMessage, measuredSlots) = (nil, nil, slots)
                 }
             } catch {
                 wbe_plan_free(raw)
                 throw error
             }
             handle = raw
-            self.capacity = capacity
-            self.capacityMessage = capacityMessage
         }
 
         deinit { wbe_plan_free(handle) }
@@ -243,7 +241,7 @@ public enum WBEngine {
 
         deinit { wbe_engine_free(handle) }
 
-        /// `{"hide":[..],"procedural":[..],"scriptlets":[[name, args..]],"generichide":bool}`.
+        /// `{"hide":[..],"procedural":[..],"scriptlets":[[name, args..]],"generichide":bool,"urlScoped":bool}`.
         /// `topUrl` is the page embedding a subframe, nil for a top frame.
         public func lookup(url: String, topUrl: String? = nil) throws -> Data {
             guard let json = wbe_engine_lookup(handle, url, topUrl) else { throw EngineError.last() }
@@ -257,6 +255,13 @@ public enum WBEngine {
         guard let root = wbe_registrable_domain(host) else { return nil }
         defer { wbe_string_free(root) }
         return String(cString: root)
+    }
+
+    /// Lowercase ASCII (punycode) form of `host`, or nil if invalid.
+    public static func asciiDomain(of host: String) -> String? {
+        guard let ascii = wbe_ascii_domain(host) else { return nil }
+        defer { wbe_string_free(ascii) }
+        return String(cString: ascii)
     }
 
     /// Compact classification of one filter line returned by `classifyLines(utf8:)`.

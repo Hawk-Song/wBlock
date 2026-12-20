@@ -7,59 +7,29 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import {
-  BACKGROUND_FILES,
-  CONTENT_FILES,
-  createSuite,
-  makeBackgroundHarness,
-  makeContentHarness,
-  makeFakeElement,
-  repoRoot,
-  resDir,
-  settle,
-  withMockEnv,
+  BACKGROUND_FILES, CONTENT_FILES, createSuite, makeBackgroundHarness, makeContentHarness, makeFakeElement, repoRoot, resDir, settle, withMockEnv,
 } from "./helpers/extension-harness.mjs";
 
 const suite = createSuite("dynamic content script checks");
 const { check } = suite;
-
-const defaultDynamicState = {
-  userScriptsActive: false, zapperActive: false, zapperHosts: [], zapperPaused: false, hasAnyZapperHostState: false,
-};
-
-function loadDynamicBg({
-  source,
-  canRegister = true,
-  dynamicState = defaultDynamicState,
-  storage = {},
-  tabs = [],
-  initialRegisteredScripts = [],
-  rejectHostMatches = false,
-  rejectMatchOriginAsFallback = false,
-  rejectUserscriptRegister = false,
-  removeParamHandler = null,
-  nativeHandler = null,
-}) {
+const defaultDynamicState = { userScriptsActive: false, zapperActive: false, zapperHosts: [], zapperPaused: false, hasAnyZapperHostState: false };
+const loadDynamicBg = ({
+  source, canRegister = true, dynamicState = defaultDynamicState, storage = {}, tabs = [], initialRegisteredScripts = [],
+  rejectHostMatches = false, rejectMatchOriginAsFallback = false, rejectUserscriptRegister = false, removeParamHandler = null, nativeHandler = null, onRegister = null,
+}) => {
   let cur = { ...defaultDynamicState, ...dynamicState };
   const h = makeBackgroundHarness({
-    source,
-    canRegister,
-    storage,
-    tabs,
-    removeParamHandler,
+    source, canRegister, storage, tabs, removeParamHandler, initialRegisteredScripts, isAllowedIncognito: true,
     tabsGet: (id) => tabs.find((t) => t.id === id) || { id, url: "https://example.com/" },
-    initialRegisteredScripts,
-    isAllowedIncognito: true,
     executeScript: async () => [{ result: false }],
     registerScriptValidator: (s) => {
+      if (onRegister) onRegister(s);
       if (rejectMatchOriginAsFallback && Object.hasOwn(s, "matchOriginAsFallback")) throw new Error("matchOriginAsFallback unsupported");
       if (rejectUserscriptRegister && s.id === "wblock-userscripts") throw new Error("userscript registration failed");
       if (rejectHostMatches && s.id === "wblock-zapper" && !s.matches.includes("<all_urls>")) throw new Error("invalid host pattern");
     },
     nativeHandler: async (msg) => {
-      if (nativeHandler) {
-        const custom = await nativeHandler(msg);
-        if (custom !== undefined) return custom;
-      }
+      if (nativeHandler) { const custom = await nativeHandler(msg); if (custom !== undefined) return custom; }
       if (msg.action === "getDynamicScriptsState") return { ok: true, ...cur };
       if (msg.action === "getZapperRules") return { ok: true, rules: [], inheritedRules: [], disabled: false, paused: false };
       if (msg.action === "syncZapperRules") return { ok: true, rules: msg.rules || [] };
@@ -79,7 +49,7 @@ function loadDynamicBg({
     pushNativePort: (msg) => h.nativePortMessage?.(msg),
     clickContextMenu: (info, tab) => Promise.all(h.events.onContextMenuClicked.emit(info, tab)),
   };
-}
+};
 
 for (const [label, bgPath] of BACKGROUND_FILES) {
   const source = readFileSync(bgPath, "utf8");
@@ -128,25 +98,11 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
       const hCached = loadDynamicBg({
         source,
         removeParamHandler: () => ({ ok: true, version: "test", count: 0, rules: [], unchanged: true, ruleIdBase: 1500000, ruleIdLimit: 1650000 }),
-        nativeHandler: (m) => m.action === "getBlockedCountDNRRules"
-          ? { ok: true, enabled: false, version: "", count: 0, rules: [], unchanged: true }
-          : undefined,
+        nativeHandler: (m) => m.action === "getBlockedCountDNRRules" ? { ok: true, enabled: false, version: "", count: 0, rules: [], unchanged: true } : undefined,
         storage: {
           "wblock.zapperHasRules.v1": false,
-          wblockRemoveParamDNRVersion: {
-            version: "test",
-            count: 0,
-            countVersion: "false:",
-            countCount: 0,
-            runtimeKey: "30000:18.4",
-            installedRedirects: 0,
-          },
-          wblockRedirectDNRStatusReportV2: {
-            installedRedirects: 0,
-            hostAccess: true,
-            privateAccess: true,
-            at: Date.now(),
-          },
+          wblockRemoveParamDNRVersion: { version: "test", count: 0, countVersion: "false:", countCount: 0, runtimeKey: "30000:18.4", installedRedirects: 0 },
+          wblockRedirectDNRStatusReportV2: { version: "test", installedRedirects: 0, hostAccess: true, privateAccess: true, at: Date.now() },
         },
       });
       await settle(20);
@@ -257,8 +213,21 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
 
     h.executed.length = 0; h.tabMessages.length = 0;
     await h.clickContextMenu({ menuItemId: "wblock-zap-element", frameId: 2, frameUrl: "https://inner.example/" }, { id: 12, url: "https://site.example/cdn-cgi/challenge-platform/h/b" });
-    check(`[${label}] Zap Element context menu injects picker on normal tabs and skips Cloudflare challenge tabs`,
-      ctxOk && h.executed.length === 0 && h.tabMessages.length === 0);
+    const skippedCloudflare = h.executed.length === 0 && h.tabMessages.length === 0;
+    const menuItem = h.contextMenus.items.get("wblock-zap-element");
+    const createsBeforeRepeat = h.contextMenus.createCalls.length;
+    await Promise.all(h.events.onStartup.emit());
+    await Promise.all(h.events.onInstalled.emit());
+    await settle(20);
+    check(`[${label}] Element Zapper context menu avoids selection duplication, updates in place, and skips Cloudflare tabs`,
+      ctxOk && skippedCloudflare
+        && menuItem?.title === "Element Zapper"
+        && !menuItem?.contexts?.includes("selection")
+        && !menuItem?.contexts?.includes("editable")
+        && menuItem?.contexts?.includes("page")
+        && h.contextMenus.items.size === 6
+        && h.contextMenus.createCalls.length === createsBeforeRepeat
+        && h.contextMenus.updateCalls.length >= 2);
   }
 
   // 5b. Cross-Site Redirect Protection MAIN-world document_start registration
@@ -306,26 +275,19 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
     let releaseStartup;
     const startupGate = new Promise((r) => { releaseStartup = r; });
     const h = loadDynamicBg({
-      source,
-      rejectUserscriptRegister: true,
+      source, rejectUserscriptRegister: true,
       storage: {
         "wblock.userScriptsActive.v1": true,
-        wblockConfigCacheV2: {
-          schemaVersion: 2,
-          engineTimestamp: 100,
-          entries: [["https://m.youtube.com/watch#", { css: [], styles: [], procedural: [], scriptlets: [], userScripts: [], engineTimestamp: 100, disabled: false, paused: false }]],
-        },
+        wblockConfigCacheV2: { schemaVersion: 2, engineTimestamp: 100, entries: [["https://m.youtube.com/watch#", { css: [], styles: [], procedural: [], scriptlets: [], userScripts: [], engineTimestamp: 100, disabled: false, paused: false }]] },
       },
       nativeHandler: async (m) => {
-        if (m.action === "getExtensionStartupState" || m.action === "getDynamicScriptsState") {
-          await startupGate;
-          const ds = { ok: true, userScriptsActive: true, zapperActive: false, zapperHosts: [], zapperPaused: false, hasAnyZapperHostState: false, filtersPaused: false, warmFilterStateKey: "" };
-          return m.action === "getDynamicScriptsState" ? ds : {
-            ok: true, dynamicScripts: ds, noAutoplay: { active: false }, globalPrivacyControl: { enabled: false },
-            removeParamDNR: { ok: true, version: "v1", count: 0, rules: [], unchanged: true, ruleIdBase: 1500000, ruleIdLimit: 1650000 },
-          };
-        }
-        return undefined;
+        if (m.action !== "getExtensionStartupState" && m.action !== "getDynamicScriptsState") return undefined;
+        await startupGate;
+        const ds = { ok: true, userScriptsActive: true, zapperActive: false, zapperHosts: [], zapperPaused: false, hasAnyZapperHostState: false, filtersPaused: false, warmFilterStateKey: "" };
+        return m.action === "getDynamicScriptsState" ? ds : {
+          ok: true, dynamicScripts: ds, noAutoplay: { active: false }, globalPrivacyControl: { enabled: false },
+          removeParamDNR: { ok: true, version: "v1", count: 0, rules: [], unchanged: true, ruleIdBase: 1500000, ruleIdLimit: 1650000 },
+        };
       },
     });
     const sender = { tab: { id: 89, url: "https://m.youtube.com/watch" }, frameId: 0, url: "https://m.youtube.com/watch" };
@@ -341,19 +303,10 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
   {
     const h = loadDynamicBg({
       source,
-      storage: {
-        wblockConfigCacheV2: { schemaVersion: 2, engineTimestamp: 1, entries: [] },
-      },
-      dynamicState: {
-        userScriptsActive: true,
-        redirectGuardActive: true,
-        redirectGuardExcludedHosts: [],
-        filtersPaused: false,
-        warmFilterStateKey: "",
-      },
-      initialRegisteredScripts: [
-        { id: "wblock-early-https-news.example", js: ["early/warm-scriptlets.js", "scriptlets/set-constant.js"], matches: ["https://news.example/*"] },
-      ],
+      nativeHandler: (m) => (m.type === "InitContentScript" || m.payload?.url === "https://warmup.wblock.invalid/"
+        ? { ok: true, payload: { css: [], procedural: [], scriptlets: [], engineTimestamp: 0, disabled: false, paused: false } } : undefined),
+      dynamicState: { userScriptsActive: true, redirectGuardActive: true, redirectGuardExcludedHosts: [], filtersPaused: false, warmFilterStateKey: "" },
+      initialRegisteredScripts: [{ id: "wblock-early-https-news.example", js: ["early/warm-scriptlets.js", "scriptlets/set-constant.js"], matches: ["https://news.example/*"] }],
     });
     await settle(20);
     const hadWarmInitially = h.getRegistered().some((s) => s.id === "wblock-early-https-news.example");
@@ -364,86 +317,134 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
     const rgAfterDnr = h.getRegistered().find((s) => s.id === "wblock-redirect-guard");
 
     const hPaused = loadDynamicBg({
-      source,
-      dynamicState: { userScriptsActive: false, filtersPaused: true, warmFilterStateKey: "paused" },
-      initialRegisteredScripts: [
-        { id: "wblock-early-https-paused.example", js: ["early/warm-scriptlets.js"], matches: ["https://paused.example/*"] },
-      ],
+      source, dynamicState: { userScriptsActive: false, filtersPaused: true, warmFilterStateKey: "paused" },
+      initialRegisteredScripts: [{ id: "wblock-early-https-paused.example", js: ["early/warm-scriptlets.js"], matches: ["https://paused.example/*"] }],
     });
     await settle(25);
     const clearedOnPausedWake = !hPaused.getRegistered().some((s) => s.id === "wblock-early-https-paused.example");
+    // Redirect guard with >128 selected hosts must NOT fall back to <all_urls> (ANT-2026-F40ZG4L0).
+    const hManyRG = loadDynamicBg({
+      source, dynamicState: { userScriptsActive: true, redirectGuardActive: true, redirectGuardOnlySelected: true, redirectGuardAllowedHosts: Array.from({ length: 130 }, (_, i) => `s${i}.example`), redirectGuardExcludedHosts: [] },
+    });
+    await settle(20);
     check(`[${label}] dnrRulesChanged and paused startup clear persisted warm scriptlets and resync redirect guard`,
-      hadWarmInitially && clearedByDnrPort && rgAfterDnr?.excludeMatches?.includes("*://*.news.example/*") && clearedOnPausedWake);
+      hadWarmInitially && clearedByDnrPort && rgAfterDnr?.excludeMatches?.includes("*://*.news.example/*")
+        && clearedOnPausedWake && !hManyRG.getRegistered().some((s) => s.id === "wblock-redirect-guard"));
+  }
+
+  // 5f. Safari 17.4 restart recovery: onStartup re-registers stale dynamic scripts and
+  // wblock:ensureUserscriptInjector self-heals stale registration + falls back when native sync failed (#1275)
+  {
+    const staleUS = {
+      id: "wblock-userscripts",
+      js: ["userscript-injector.js"],
+      matches: ["<all_urls>"],
+      excludeMatches: [
+        "*://challenges.cloudflare.com/*",
+        "*://*.challenges.cloudflare.com/*",
+        "*://*/cdn-cgi/challenge*",
+      ],
+      allFrames: true,
+      runAt: "document_start",
+    };
+    let registerCalls = 0;
+    const h = loadDynamicBg({
+      source,
+      storage: { "wblock.userScriptsActive.v1": true },
+      dynamicState: { userScriptsActive: true },
+      initialRegisteredScripts: [staleUS],
+      tabs: [{ id: 91, url: "https://restart.example/" }],
+      onRegister: (s) => { if (s.id === "wblock-userscripts") registerCalls += 1; },
+    });
+    await settle(20);
+    // Initial wake sees staleUS as matching, so 0 re-registers before onStartup or ensureUserscriptInjector.
+    const sender = { tab: { id: 91, url: "https://restart.example/" }, frameId: 0, url: "https://restart.example/" };
+    h.executed.length = 0;
+    const ensureHeal = await h.onMessage({ action: "wblock:ensureUserscriptInjector" }, sender);
+    await settle(20);
+    const healedByEnsure = ensureHeal?.ok === true && ensureHeal?.injected === true && registerCalls === 1
+      && h.executed.some((c) => c.target?.tabId === 91 && c.files?.includes("userscript-injector.js"));
+
+    registerCalls = 0; h.executed.length = 0;
+    await Promise.all(h.events.onStartup.emit());
+    await settle(25);
+    const reregisteredOnStartup = registerCalls === 1
+      && h.executed.some((c) => c.target?.tabId === 91 && c.files?.includes("userscript-injector.js"));
+
+    // Even when startup native state fails completely, persisted userScriptsActive still injects on demand.
+    const hNativeFail = loadDynamicBg({
+      source,
+      storage: { "wblock.userScriptsActive.v1": true },
+      nativeHandler: (m) => (m.action === "getExtensionStartupState" || m.action === "getDynamicScriptsState" ? { ok: false } : undefined),
+    });
+    await settle(20);
+    const failInit = await hNativeFail.onMessage({ type: "InitContentScript", includeUserScripts: false }, sender);
+    const failEnsure = await hNativeFail.onMessage({ action: "wblock:ensureUserscriptInjector" }, sender);
+    check(`[${label}] Safari 17.4 restart recovery re-registers onStartup, self-heals on ensure, and honors persisted state (#1275)`,
+      healedByEnsure && reregisteredOnStartup
+        && failInit?.userScriptsActive === true && failEnsure?.ok === true && failEnsure?.injected === true
+        && hNativeFail.executed.some((c) => c.target?.tabId === 91 && c.files?.includes("userscript-injector.js")));
   }
 }
 
 // 6. content.js wblock:pageSupportProbe & contextmenu target capture (canonical & minified)
 for (const [label, contentPath] of CONTENT_FILES) {
   const h = makeContentHarness({
-    source: readFileSync(contentPath, "utf8"),
-    href: "https://probe.example/path",
-    readyState: "loading",
-    sendMessage: () => ({
-      type: "InitContentScript", disabled: false, paused: false,
-      payload: { css: [], styles: [], procedural: ['{"selector":[{"type":"css","arg":"div"}]}'], scriptlets: [] },
-    }),
+    source: readFileSync(contentPath, "utf8"), href: "https://probe.example/path", readyState: "loading",
+    sendMessage: () => ({ type: "InitContentScript", disabled: false, paused: false, payload: { css: [], styles: [], procedural: ['{"selector":[{"type":"css","arg":"div"}]}'], scriptlets: [] } }),
   });
   await settle();
   const probeReply = await h.onMessage({ type: "wblock:pageSupportProbe" });
-  const targetEl = new h.sandbox.Element();
-  for (const fn of h.docListeners.get("contextmenu") || []) fn({ target: targetEl });
-  check(`[${label}] content.js answers wblock:pageSupportProbe and captures contextmenu target`,
+  const targetEl = new h.sandbox.Element(), forgedEl = new h.sandbox.Element();
+  for (const fn of h.docListeners.get("contextmenu") || []) fn({ target: forgedEl, isTrusted: false });
+  const ignoredForged = h.sandbox.__wblockLastContextMenuTarget == null;
+  for (const fn of h.docListeners.get("contextmenu") || []) fn({ target: targetEl, isTrusted: true });
+  check(`[${label}] content.js answers wblock:pageSupportProbe and captures trusted contextmenu target only`,
     probeReply?.ok === true && probeReply.host === "probe.example" && probeReply.protocol === "https:"
-      && h.sandbox.__wblockLastContextMenuTarget === targetEl);
+      && ignoredForged && h.sandbox.__wblockLastContextMenuTarget === targetEl);
 }
 
 // 7. Split zapper-content.js + zapper-picker.js activation, deactivation, and asleep-background fallback (#1041)
 for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src")], ["minified bundle", resDir]]) {
-  const listeners = [];
-  const elementsById = new Map();
+  const listeners = [], docListeners = new Map(), winListeners = new Map(), syncCalls = [], elementsById = new Map();
+  const addTo = (m) => (t, fn) => (m.get(t) || m.set(t, new Set()).get(t)).add(fn);
+  const removeFrom = (m) => (t, fn) => { m.get(t)?.delete(fn); };
+  let lastShadow = null;
   const trackEl = (tag) => {
-    const el = makeFakeElement(tag);
-    const origAppend = el.appendChild.bind(el);
+    const el = makeFakeElement(tag), origAppend = el.appendChild.bind(el);
     el.appendChild = (c) => { origAppend(c); if (c.id) elementsById.set(c.id, c); return c; };
     el.remove = () => { elementsById.delete(el.id); };
+    el.matches = () => false;
+    el.getBoundingClientRect = () => ({ top: 10, left: 10, right: 110, bottom: 60, width: 100, height: 50 });
+    const origAttach = el.attachShadow?.bind(el);
+    if (origAttach) el.attachShadow = (init) => { lastShadow = origAttach(init); return lastShadow; };
     return el;
   };
-  const rootEl = trackEl("HTML");
-  const pickedEl = trackEl("DIV");
-  pickedEl.id = "ad-slot";
+  const rootEl = trackEl("HTML"), pickedEl = Object.assign(trackEl("DIV"), { id: "ad-slot", isConnected: true });
   rootEl.appendChild(pickedEl);
-
   const sandbox = {
     console, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
-    Promise, Date, Math, Number, Array, Set, Map, String, Boolean, Object, JSON,
-    Element: Object,
-    location: { hostname: "example.com", protocol: "https:", pathname: "/" },
-    innerWidth: 1000, innerHeight: 800,
+    Promise, Date, Math, Number, Array, Set, Map, String, Boolean, Object, JSON, Element: Object, PointerEvent: function PointerEvent() {},
+    location: { hostname: "example.com", protocol: "https:", pathname: "/" }, innerWidth: 1000, innerHeight: 800,
     document: {
       documentElement: rootEl, body: trackEl("BODY"), visibilityState: "visible",
-      getElementById: (id) => elementsById.get(id) ?? null,
-      createElement: (tag) => trackEl(tag),
-      createElementNS: (_ns, tag) => trackEl(tag),
-      createDocumentFragment: () => trackEl("FRAGMENT"),
-      querySelectorAll: (sel) => (sel === "#ad-slot" ? [pickedEl] : []),
-      addEventListener() {}, removeEventListener() {},
+      getElementById: (id) => elementsById.get(id) ?? null, createElement: trackEl, createElementNS: (_ns, tag) => trackEl(tag),
+      createDocumentFragment: () => trackEl("FRAGMENT"), elementFromPoint: () => pickedEl, querySelectorAll: (sel) => (sel === "#ad-slot" ? [pickedEl] : []),
+      addEventListener: addTo(docListeners), removeEventListener: removeFrom(docListeners),
     },
-    addEventListener() {}, removeEventListener() {},
-    __wblockLastContextMenuTarget: pickedEl,
+    addEventListener: addTo(winListeners), removeEventListener: removeFrom(winListeners), __wblockLastContextMenuTarget: pickedEl,
     browser: {
       i18n: { getMessage: () => "" },
       storage: { local: { get: async () => ({ "wblock.zapperHasRules.v1": false }), set: async () => {}, remove: async () => {} } },
       runtime: {
-        sendMessage: async (msg) => {
-          if (msg.action === "wblock:getSiteDisabledState") return { ok: true, disabled: false };
-          if (msg.action === "wblock:zapper:getRules") return { ok: true, rules: [], inheritedRules: [], disabled: false, paused: false };
-          return { ok: true };
-        },
+        sendMessage: async (msg) => msg.action === "wblock:getSiteDisabledState" ? { ok: true, disabled: false }
+          : msg.action === "wblock:zapper:getRules" ? { ok: true, rules: [], inheritedRules: [], disabled: false, paused: false }
+          : msg.action === "wblock:zapper:syncRules" ? (syncCalls.push(msg), { ok: true, rules: msg.rules ?? [] }) : { ok: true },
         onMessage: { addListener: (fn) => listeners.push(fn), removeListener() {} },
       },
     },
   };
-  sandbox.window = sandbox; sandbox.top = sandbox; sandbox.globalThis = sandbox;
+  sandbox.window = sandbox.top = sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readFileSync(path.join(dir, "zapper-content.js"), "utf8"), sandbox, { filename: "zapper-content.js" });
   vm.runInContext(readFileSync(path.join(dir, "zapper-picker.js"), "utf8"), sandbox, { filename: "zapper-picker.js" });
@@ -452,30 +453,217 @@ for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src
   const dispatchCallback = (message) => new Promise((resolve) => {
     let settled = false;
     for (const fn of listeners) {
-      let inCall = true;
-      let syncPayload;
-      let calledSync = false;
-      const ret = fn(message, {}, (payload) => {
-        if (inCall) { calledSync = true; syncPayload = payload; }
-        else if (!settled) { settled = true; resolve({ ret: true, payload }); }
-      });
+      let inCall = true, syncPayload, calledSync = false;
+      const ret = fn(message, {}, (payload) => { if (inCall) { calledSync = true; syncPayload = payload; } else if (!settled) { settled = true; resolve({ ret: true, payload }); } });
       inCall = false;
       if (calledSync) { settled = true; resolve({ ret, payload: syncPayload }); return; }
       if (ret === true) return;
     }
     if (!settled) resolve({ ret: undefined, payload: undefined });
   });
+  const dispatchDocEvent = (type, extra = {}) => {
+    const ev = { type, target: pickedEl, clientX: 20, clientY: 20, isTrusted: true, defaultPrevented: false, stopped: false, immediateStopped: false,
+      preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediateStopped = true; }, ...extra };
+    for (const fn of [...(docListeners.get(type) ?? [])]) fn(ev);
+    return ev;
+  };
 
   const act = await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: true });
   const mounted = elementsById.has("wblock-zapper-root");
+  const cursorMounted = elementsById.has("wblock-zapper-cursor") && (elementsById.get("wblock-zapper-cursor").textContent || "").includes("crosshair");
+  const allSwallowed = ["pointerdown", "pointerdown", "mousedown", "mouseup", "pointerup", "dblclick"]
+    .map((t) => dispatchDocEvent(t)).every((e) => e.defaultPrevented && e.stopped && e.immediateStopped);
+
+  // Forged Enter must NOT save a rule (ANT-2026-D9RQWCSD); Shift+Enter hides temporarily; Enter saves persistently.
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: false, isTrusted: false }); await settle();
+  const forgedIgnored = syncCalls.length === 0;
+  const shiftEnter = dispatchDocEvent("keydown", { key: "Enter", shiftKey: true }); await settle();
+  const tempHidden = forgedIgnored && shiftEnter.defaultPrevented && syncCalls.length === 0
+    && (elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#ad-slot")
+    && !(elementsById.get("wblock-zapper-style")?.textContent || "").includes("#ad-slot");
+
+  const secondEl = Object.assign(trackEl("DIV"), { id: "promo-slot", isConnected: true });
+  rootEl.appendChild(secondEl);
+  sandbox.document.elementFromPoint = () => secondEl;
+  sandbox.document.querySelectorAll = (sel) => (sel === "#ad-slot" ? [pickedEl] : sel === "#promo-slot" ? [secondEl] : []);
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: secondEl });
+  const plainEnter = dispatchDocEvent("keydown", { key: "Enter", shiftKey: false }); await settle();
+  const permSaved = plainEnter.defaultPrevented && syncCalls.length === 1 && JSON.stringify(syncCalls[0].added) === '["#promo-slot"]';
+
   const deact = await dispatchCallback({ type: "wblock:zapper:deactivate" });
-  const unmounted = !elementsById.has("wblock-zapper-root");
+  const unmounted = !elementsById.has("wblock-zapper-root") && !elementsById.has("wblock-zapper-cursor");
+
+  // Position persistence, PiP edge stashing, Clear Selection button, and iOS landscape vertical drag
+  const persistedPosStore = {};
+  const walkTree = (node, fn) => {
+    if (!node) return;
+    fn(node);
+    for (const c of node.children || []) walkTree(c, fn);
+  };
+  const findInShadow = (pred) => {
+    let found = null;
+    walkTree(lastShadow, (n) => { if (!found && pred(n)) found = n; });
+    return found;
+  };
+  sandbox.browser.storage.local.get = async (key) => (key === "wblock.zapperPanelPosition.v1" ? { ...persistedPosStore } : { "wblock.zapperHasRules.v1": false });
+  sandbox.browser.storage.local.set = async (items) => { Object.assign(persistedPosStore, items); };
+  sandbox.innerWidth = 667; sandbox.innerHeight = 340;
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const clearBtn = findInShadow((n) => n.getAttribute?.("aria-label") === "Clear selection");
+  const dockHandleBtn = findInShadow((n) => n.className === "wblock-dock-handle");
+  const panelEl = findInShadow((n) => n.id === "wblock-zapper-root");
+  const clearStartsDisabled = clearBtn?.disabled === true;
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: pickedEl });
+  const clearEnabledOnPick = clearBtn?.disabled === false;
+  clearBtn?.dispatchEvent?.({ type: "click", target: clearBtn, isTrusted: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  const clearClearsSelection = clearBtn?.disabled === true && elementsById.has("wblock-zapper-root");
+
+  // Landscape drag: verify vertical movement is unconstrained by inverted bounds, saves position, and restores on reopen
+  let panelRect = { left: 480, right: 656, top: 80, bottom: 255, width: 176, height: 175 };
+  if (panelEl) {
+    panelEl.offsetWidth = 176; panelEl.offsetHeight = 175;
+    panelEl.getBoundingClientRect = () => panelRect;
+  }
+  const dispatchPanelEvent = (type, extra = {}) => {
+    const ev = { type, target: panelEl, clientX: 500, clientY: 160, isTrusted: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, ...extra };
+    panelEl?.dispatchEvent?.(ev);
+  };
+  dispatchPanelEvent("pointerdown", { clientX: 500, clientY: 160 });
+  dispatchDocEvent("pointermove", { clientX: 60, clientY: 110 });
+  const landscapeTransform = panelEl?.style?.transform || "";
+  const movedVerticallyInLandscape = /calc\(-50% \+ -50px\)/.test(landscapeTransform);
+  panelRect = { left: 20, right: 196, top: 30, bottom: 205, width: 176, height: 175 };
+  dispatchDocEvent("pointerup", { clientX: 60, clientY: 110 });
+  await settle();
+  const savedLeftPos = persistedPosStore["wblock.zapperPanelPosition.v1"]?.side === "left"
+    && typeof persistedPosStore["wblock.zapperPanelPosition.v1"]?.yRatio === "number";
+
+  // Drag past left edge to PiP-stash, then click dock handle to un-stash
+  dispatchPanelEvent("pointerdown", { clientX: 100, clientY: 120 });
+  dispatchDocEvent("pointermove", { clientX: -40, clientY: 120 });
+  panelRect = { left: -90, right: 86, top: 30, bottom: 205, width: 176, height: 175 };
+  dispatchDocEvent("pointerup", { clientX: -40, clientY: 120 });
+  await settle();
+  const stashedOnEdge = panelEl?.classList?.contains?.("wblock-stashed") === true;
+  await new Promise((r) => setTimeout(r, 10));
+  dockHandleBtn?.dispatchEvent?.({ type: "click", target: dockHandleBtn, isTrusted: true, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} });
+  const unstashedOnHandleClick = panelEl?.classList?.contains?.("wblock-stashed") === false;
+
+  // Close and reopen: saved side ('left') and yRatio restore automatically
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const reopenedPanel = findInShadow((n) => n.id === "wblock-zapper-root");
+  const restoredSavedSide = reopenedPanel?.classList?.contains?.("wblock-left") === true;
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  sandbox.innerWidth = 1000; sandbox.innerHeight = 800;
+  check(`[${label}] zapper picker clears selection, drags vertically in landscape, stashes to edge like PiP, and remembers position`,
+    clearStartsDisabled && clearEnabledOnPick && clearClearsSelection
+      && movedVerticallyInLandscape && savedLeftPos && stashedOnEdge && unstashedOnHandleClick && restoredSavedSide);
+
+  // Embedded iframe (e.g. Vuukle widget): cursor style disables pointer-events on iframes while active,
+  // and elementFromPoint temporarily suspends that shield so tapping an iframe selects and hides it.
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const iframeShieldStyle = elementsById.get("wblock-zapper-cursor");
+  const iframeShieldRules = /iframe,\s*object,\s*embed\s*\{\s*pointer-events:\s*none\s*!important;\s*\}/.test(iframeShieldStyle?.textContent || "");
+  const vuukleIframe = Object.assign(trackEl("IFRAME"), { id: "vuukle-comments-iframe", isConnected: true });
+  rootEl.appendChild(vuukleIframe);
+  let shieldWasDisabledDuringHitTest = false;
+  const origElementFromPoint = sandbox.document.elementFromPoint;
+  sandbox.document.elementFromPoint = () => {
+    shieldWasDisabledDuringHitTest = iframeShieldStyle?.disabled === true;
+    return iframeShieldStyle?.disabled ? vuukleIframe : rootEl;
+  };
+  sandbox.document.querySelectorAll = (sel) => (sel === "#vuukle-comments-iframe" ? [vuukleIframe] : []);
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: rootEl });
+  const shieldRestoredAfterHitTest = iframeShieldStyle?.disabled === false;
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: false }); await settle();
+  const vuukleIframeHidden = (elementsById.get("wblock-zapper-style")?.textContent || "").includes("#vuukle-comments-iframe");
+  sandbox.document.elementFromPoint = origElementFromPoint;
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  check(`[${label}] zapper picker selects and hides cross-origin iframes (e.g. Vuukle) by shielding pointer-events during picking`,
+    iframeShieldRules && shieldWasDisabledDuringHitTest && shieldRestoredAfterHitTest && vuukleIframeHidden);
+
+  // Re-picking a child inside a selected ancestor must select that child instead of stepping up or no-oping (#1282).
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const outerEl = Object.assign(trackEl("DIV"), { id: "outer-card", isConnected: true });
+  const middleEl = Object.assign(trackEl("DIV"), { id: "middle-box", isConnected: true });
+  const innerEl = Object.assign(trackEl("SPAN"), { id: "inner-badge", isConnected: true });
+  const siblingEl = Object.assign(trackEl("DIV"), { id: "sibling-badge", isConnected: true });
+  sandbox.document.body.appendChild(outerEl);
+  outerEl.appendChild(middleEl);
+  middleEl.appendChild(innerEl);
+  middleEl.appendChild(siblingEl);
+  const nestedMap = { "#outer-card": [outerEl], "#middle-box": [middleEl], "#inner-badge": [innerEl], "#sibling-badge": [siblingEl] };
+  sandbox.document.querySelectorAll = (sel) => nestedMap[sel] ?? [];
+  const parentBtn = findInShadow((n) => n.getAttribute?.("aria-label") === "Select parent element");
+  const childBtn = findInShadow((n) => n.getAttribute?.("aria-label") === "Select child element");
+  const pickNested = async (el) => {
+    sandbox.document.elementFromPoint = () => el;
+    await new Promise((r) => setTimeout(r, 130));
+    dispatchDocEvent("pointerdown", { target: el });
+  };
+  await pickNested(innerEl);
+  await pickNested(outerEl);
+  const outerAtBoundary = parentBtn?.disabled === true && childBtn?.disabled === true;
+  await pickNested(innerEl);
+  const repickedInnerFromBoundary = parentBtn?.disabled === false && childBtn?.disabled === true;
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: true }); await settle();
+  const hidInnerAfterBoundaryRepick = (elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#inner-badge")
+    && !(elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#outer-card");
+  await pickNested(middleEl);
+  await pickNested(innerEl);
+  dispatchDocEvent("keydown", { key: "ArrowUp" });
+  const arrowUpStillWorks = parentBtn?.disabled === false && childBtn?.disabled === false;
+  await pickNested(siblingEl);
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: true }); await settle();
+  const repickedSiblingInsideParent = (elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#sibling-badge")
+    && !(elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#outer-card");
+  sandbox.document.elementFromPoint = origElementFromPoint;
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  check(`[${label}] zapper picker selects nested child elements when a parent container is already selected (#1282)`,
+    outerAtBoundary && repickedInnerFromBoundary && hidInnerAfterBoundaryRepick
+      && arrowUpStillWorks && repickedSiblingInsideParent);
+
+  const stagedWrites = [];
+  sandbox.browser.storage.local.set = async (items) => { stagedWrites.push(items); };
   sandbox.browser.runtime.sendMessage = async () => undefined;
-  const asleep = await dispatchCallback({ type: "wblock:zapper:activate", verifiedSiteActive: true });
+  const asleepNoToken = await dispatchCallback({ type: "wblock:zapper:activate", verifiedSiteActive: true });
+  const thirdEl = Object.assign(trackEl("DIV"), { id: "fail-slot", isConnected: true });
+  rootEl.appendChild(thirdEl);
+  sandbox.document.elementFromPoint = () => thirdEl;
+  sandbox.document.querySelectorAll = (sel) => (sel === "#fail-slot" ? [thirdEl] : sel === "#promo-slot" ? [secondEl] : []);
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: thirdEl });
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: false }); await settle();
+  const failedCleanly = stagedWrites.length === 0 && !sandbox.__wblockZapperCore.state.rules.includes("#fail-slot");
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  const asleep = await dispatchCallback({
+    type: "wblock:zapper:activate",
+    verifiedSiteActive: true,
+    initialRules: [".existing-ad"],
+    fallbackToken: "tok-1041",
+  });
+  const initialApplied = (elementsById.get("wblock-zapper-style")?.textContent || "").includes(".existing-ad");
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: thirdEl });
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: false }); await settle();
+  const staged = stagedWrites.at(-1)?.["wblock.zapperPendingFallback.v1"];
+  const asleepStaged = staged?.token === "tok-1041" && staged?.hostname === "example.com"
+    && JSON.stringify(staged?.added) === '["#fail-slot"]'
+    && (elementsById.get("wblock-zapper-style")?.textContent || "").includes("#fail-slot");
   check(`[${label}] split zapper-picker activates, deactivates, and handles asleep background (#1041)`,
-    act.ret === true && act.payload?.ok === true && act.payload.handledBy === "zapper-content" && mounted
-      && deact.ret === true && deact.payload?.ok === true && unmounted
-      && asleep.ret === true && asleep.payload?.ok === true && asleep.payload.handledBy === "zapper-content" && elementsById.has("wblock-zapper-root"));
+    act.ret === true && act.payload?.ok === true && act.payload.handledBy === "zapper-content" && mounted && cursorMounted
+      && allSwallowed && tempHidden && permSaved && deact.ret === true && deact.payload?.ok === true && unmounted
+      && asleepNoToken.ret === true && failedCleanly
+      && asleep.ret === true && asleep.payload?.ok === true && asleep.payload.handledBy === "zapper-content"
+      && elementsById.has("wblock-zapper-root") && initialApplied && asleepStaged);
 }
 
 suite.finish();

@@ -16,8 +16,8 @@ use crate::ast::{
     DomainList, DomainMatcher, NetworkAction, NetworkRule, Party, ResourceTypes, Rule, SourceRef,
 };
 use crate::compile::{
-    compile_blocker, parallel_indices, parse_list, parse_one, CompileOptions, CompileOutput,
-    surviving, NetworkContext, Others, Stats,
+    compile_blocker, parallel_indices, parallel_indices_capped, parse_list, parse_one,
+    CompileOptions, CompileOutput, surviving, NetworkContext, Others, Stats,
 };
 use crate::compile::prune::Seen;
 use crate::compile::regex::domain_top_url;
@@ -26,8 +26,7 @@ use crate::webkit::{SafariVersion, WebkitJson, WkAction, WkRule, WkTrigger};
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::{Deref, Range};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::hash::{Hash, Hasher};
@@ -78,6 +77,10 @@ pub struct TargetSpec {
     /// wBlock's blocker slot (1...5), which decides its affinity types.
     pub slot: u8,
     pub lists: Vec<TargetList>,
+    /// Per-target extras used in place of `PlanRequest::extras` during packing
+    /// when non-empty (e.g. Slot 5 zapper rules).
+    #[serde(default)]
+    pub extras: Vec<Extra>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +122,15 @@ pub struct PlanRequest {
     /// 0 keeps none.
     #[serde(default)]
     pub cache_pack_outputs_max_bytes: usize,
+    /// Caps concurrent target compiles inside `Plan::sizes()` (0 = process ceiling).
+    #[serde(default)]
+    pub pack_max_concurrency: usize,
+    /// When true, `PARSE_CACHE` keeps previously cached lists.
+    #[serde(default)]
+    pub retain_parse_cache: bool,
+    /// When true, skips `pack()` (for no-compile fingerprint scans).
+    #[serde(default)]
+    pub skip_pack: bool,
 }
 
 /// A blocker's fingerprint and measured size, as a plan's previous apply
@@ -292,7 +304,8 @@ impl ParseCache {
 struct PackDecision {
     key: u64,
     wide: Option<Wide>,
-    duplicates: Vec<Vec<FxHashSet<u64>>>,
+    duplicates: Vec<Vec<HashSet<u64>>>,
+    measured_slots: Vec<Slot>,
     capacity: Option<Capacity>,
 }
 
@@ -407,7 +420,7 @@ pub struct Plan {
     limits: Limits,
     extras: Vec<Extra>,
     /// List index -> rule identities a blocker other than this one owns (#681).
-    duplicates: Vec<Vec<FxHashSet<u64>>>,
+    duplicates: Vec<Vec<HashSet<u64>>>,
     /// Hash of each list's text, for `fingerprint`.
     text_hashes: Vec<u64>,
     /// Where the blocks exceptions can reach go, when they go to one blocker.
@@ -417,12 +430,15 @@ pub struct Plan {
     known_targets: Vec<Option<KnownTarget>>,
     /// `PlanRequest::cache_pack_outputs_max_bytes`.
     pack_output_budget: usize,
+    /// `PlanRequest::pack_max_concurrency`.
+    pack_max_concurrency: usize,
+    /// Measured slot sizes from `pack`, in target order.
+    measured_slots: Vec<Slot>,
     /// Per target, the blocker `pack` compiled last, with its fingerprint, for
     /// `compile_unless` to take. Empty unless `pack_output_budget` is set.
     pack_outputs: Mutex<Vec<Option<(u64, TargetOutput)>>>,
-    /// Per-target `#836` replicated rules, computed at most once per plan.
-    /// Depends only on immutable inputs and `p.shared` records (never on `wide`,
-    /// `duplicates`, or `extras`).
+    /// Per-target `#836` replicated rules, lazily computed for the current
+    /// `self.wide` packing and cleared whenever `pack()` changes `self.wide`.
     replicated_cache: Vec<OnceLock<Vec<Rule>>>,
 }
 
@@ -657,7 +673,9 @@ impl Plan {
             .into_iter()
             .collect::<Result<Vec<Loaded>, String>>()?;
         let keys: Vec<ParseKey> = loaded.iter().map(|(key, ..)| *key).collect();
-        cache.keep(&keys);
+        if !request.retain_parse_cache {
+            cache.keep(&keys);
+        }
         // The cache and the plan hold the text now; the request's copies go.
         for list in &mut request.lists {
             list.text = String::new();
@@ -679,34 +697,59 @@ impl Plan {
             capacity: None,
             known_targets: request.known_targets,
             pack_output_budget: request.cache_pack_outputs_max_bytes,
+            pack_max_concurrency: request.pack_max_concurrency,
+            measured_slots: Vec::new(),
             pack_outputs: Mutex::new(Vec::new()),
             replicated_cache: (0..target_count).map(|_| OnceLock::new()).collect(),
         };
-        plan.decide(&keys);
+        plan.decide(&keys, request.skip_pack);
         Ok(plan)
+    }
+
+    fn pack_extras(&self, target: usize) -> &[Extra] {
+        let own = &self.targets[target].extras;
+        if own.is_empty() { &self.extras } else { own }
     }
 
     /// Sets the wide blocker, the #681 duplicates, and the capacity: from the
     /// packing kept for these inputs when it is the same, else by packing.
-    fn decide(&mut self, keys: &[ParseKey]) {
+    fn decide(&mut self, keys: &[ParseKey], skip_pack: bool) {
         let key = hash(&(keys, format!("{:?}{:?}{:?}{:?}{:?}", self.opts, self.targets, self.cosmetics, self.limits, self.extras)));
         let kept = PACK_CACHE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|d| d.key == key).cloned();
         if let Some(decision) = kept {
             self.wide = decision.wide;
             self.duplicates = decision.duplicates;
+            self.measured_slots = decision.measured_slots;
             self.capacity = decision.capacity;
             return;
         }
         self.wide = self.wide();
         self.duplicates = self.duplicate_rules();
+        if skip_pack {
+            if self.limits.rules > 0 && (0..self.targets.len()).any(|t| {
+                let fp = self.fingerprint(t, self.pack_extras(t));
+                self.known_targets.get(t).and_then(Option::as_ref).is_some_and(|k|
+                    k.fingerprint == format!("{fp:016x}")
+                        && !(Size { rules: k.rules as f64, bytes: k.bytes as f64 }).within(&self.limits))
+            }) {
+                self.capacity = Some(Capacity { rules: self.limits.rules, bytes: self.limits.bytes, slots: Vec::new() });
+            }
+            return;
+        }
         self.capacity = self.pack().err();
         let decision = PackDecision {
             key,
             wide: self.wide.clone(),
             duplicates: self.duplicates.clone(),
+            measured_slots: self.measured_slots.clone(),
             capacity: self.capacity.clone(),
         };
         *PACK_CACHE.lock().unwrap_or_else(PoisonError::into_inner) = Some(decision);
+    }
+
+    /// Measured slot sizes from `pack`, in target order. Empty when `limits.rules == 0`.
+    pub fn measured_slots(&self) -> &[Slot] {
+        &self.measured_slots
     }
 
     /// The measured packing when it exceeds the limits, else None. The plan is
@@ -739,39 +782,34 @@ impl Plan {
     /// Each blocker's size under the current packing. A target whose
     /// fingerprint `known_targets` gives is measured from those numbers and not
     /// compiled. The blockers compiled here are kept, within
-    /// `pack_output_budget`, for `compile_unless`; this pass replaces the last.
-    fn sizes(&self) -> Vec<Size> {
-        let results: Vec<(Size, Option<(u64, TargetOutput)>)> =
-            parallel_indices(self.targets.len(), |t| {
-                let (fingerprint, replicated) = self.fingerprinted(t, &self.extras);
-                if let Some(known) = self.known_targets.get(t).and_then(Option::as_ref) {
-                    if known.fingerprint == format!("{fingerprint:016x}") {
-                        return (
-                            Size { rules: known.rules as f64, bytes: known.bytes as f64 },
-                            None,
-                        );
-                    }
-                }
-                let output = self.compile_with(t, &self.extras, fingerprint, replicated);
-                let size = Size::of(&output.output);
-                (size, Some((fingerprint, output)))
-            });
-        let mut kept: Vec<Option<(u64, TargetOutput)>> = Vec::with_capacity(results.len());
-        let mut sizes = Vec::with_capacity(results.len());
-        let mut kept_bytes = 0;
-        for (size, compiled) in results {
-            sizes.push(size);
-            if let Some((fingerprint, output)) = compiled {
-                let bytes = output.output.webkit.as_str().len();
-                if self.pack_output_budget > 0 && kept_bytes + bytes <= self.pack_output_budget {
-                    kept_bytes += bytes;
-                    kept.push(Some((fingerprint, output)));
-                    continue;
+    /// `pack_output_budget`, for `compile_unless`; non-kept outputs drop
+    /// immediately after measuring, and this pass replaces the last.
+    fn sizes(&mut self) -> Vec<Size> {
+        self.pack_outputs.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let kept = Mutex::new(((0..self.targets.len()).map(|_| None).collect::<Vec<_>>(), 0usize));
+        let sizes = parallel_indices_capped(self.targets.len(), self.pack_max_concurrency, |t| {
+            let extras = self.pack_extras(t);
+            let (fingerprint, replicated) = self.fingerprinted(t, extras);
+            if let Some(known) = self.known_targets.get(t).and_then(Option::as_ref) {
+                if known.fingerprint == format!("{fingerprint:016x}") {
+                    return Size { rules: known.rules as f64, bytes: known.bytes as f64 };
                 }
             }
-            kept.push(None);
-        }
-        *self.pack_outputs.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+            let output = self.compile_with(t, extras, fingerprint, replicated);
+            let (size, bytes) = (Size::of(&output.output), output.output.webkit.as_str().len());
+            if self.pack_output_budget > 0 && bytes <= self.pack_output_budget {
+                let mut guard = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                if guard.1 + bytes <= self.pack_output_budget {
+                    guard.1 += bytes;
+                    guard.0[t] = Some((fingerprint, output));
+                    return size;
+                }
+            }
+            size
+        });
+        *self.pack_outputs.lock().unwrap_or_else(PoisonError::into_inner) =
+            kept.into_inner().unwrap_or_else(PoisonError::into_inner).0;
+        self.measured_slots = sizes.iter().map(|s| Slot { rules: s.rules as usize, bytes: s.bytes as usize }).collect();
         sizes
     }
 
@@ -797,6 +835,7 @@ impl Plan {
         // The original shard assignments can split blocks the wide optimization
         // keeps together. Compile that valid fallback before declaring failure.
         self.wide = None;
+        self.reset_replicated_cache();
         self.duplicates = self.duplicate_rules();
         sizes = self.sizes();
         crate::cancel::check();
@@ -903,10 +942,18 @@ impl Plan {
         self.measure(budget)
     }
 
+    /// Drops cached replicated rules after `pack()` mutates `self.wide`.
+    fn reset_replicated_cache(&mut self) {
+        for slot in &mut self.replicated_cache {
+            slot.take();
+        }
+    }
+
     /// Each blocker's size under the current shares, one compile each, or
     /// None once `budget` compiles are spent.
     fn measure(&mut self, budget: &mut usize) -> Option<Vec<Size>> {
         *budget = budget.checked_sub(1)?;
+        self.reset_replicated_cache();
         self.duplicates = self.duplicate_rules();
         Some(self.sizes())
     }
@@ -1197,9 +1244,9 @@ impl Plan {
 
     /// #681: a rule several blockers would compile goes to the first, list
     /// order, among blockers whose exceptions are the same.
-    fn duplicate_rules(&self) -> Vec<Vec<FxHashSet<u64>>> {
+    fn duplicate_rules(&self) -> Vec<Vec<HashSet<u64>>> {
         let mut duplicates =
-            vec![vec![FxHashSet::default(); self.lists.len()]; self.targets.len()];
+            vec![vec![HashSet::new(); self.lists.len()]; self.targets.len()];
         let contexts: Vec<u64> = (0..self.targets.len())
             .map(|t| {
                 let mut exceptions: Vec<u64> = Vec::new();
@@ -1222,7 +1269,7 @@ impl Plan {
                 hash(&exceptions)
             })
             .collect();
-        let mut owner: FxHashMap<(u64, u64), usize> = FxHashMap::default();
+        let mut owner: HashMap<(u64, u64), usize> = HashMap::new();
         for list in 0..self.lists.len() {
             let parsed = &self.parsed[list];
             if parsed.has_affinity || parsed.has_directive {
@@ -1280,7 +1327,7 @@ impl Plan {
                 if whole {
                     self.text_hashes[list].hash(&mut h);
                 } else {
-                    for p in self.parsed[list].records().filter(|p| !p.shared && self.holds(target, list, p)) {
+                    for p in self.parsed[list].records().filter(|p| self.holds(target, list, p)) {
                         self.line(list, p).hash(&mut h);
                     }
                 }
@@ -1345,7 +1392,7 @@ impl Plan {
 
         let mut stats = Stats::default();
         let mut admitted = BTreeMap::new();
-        let mut seen = FxHashSet::default();
+        let mut seen = HashSet::new();
         let mut has_rules = false;
         let mut ctx = NetworkContext::default();
         let mut others = Others::default();
@@ -1608,7 +1655,7 @@ impl Plan {
             }
             found
         });
-        let mut seen = FxHashSet::default();
+        let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (id, rule) in candidates.into_iter().flatten() {
             if !seen.insert(id) {
@@ -1893,17 +1940,26 @@ fn covers(host: &str, site: &str) -> bool {
 }
 
 
-struct Restricted {
-    list: DomainList,
-    /// Excluded sites that are subdomains of a kept include; the include still
-    /// matches them, so they need their own handling (#767).
-    uncovered: Vec<DomainMatcher>,
+/// Whether `host` and `site` share pages while neither covers the other
+/// (e.g. `www.google.*` vs `google.com`, or `shop.*` vs `com`).
+fn overlaps(host: &str, site: &str) -> bool {
+    let (name, plain) = match (host.strip_suffix(".*"), site.strip_suffix(".*")) {
+        (Some(name), None) => (name, site),
+        (None, Some(name)) => (name, host),
+        _ => return false,
+    };
+    name.match_indices('.').any(|(at, _)| {
+        plain
+            .strip_prefix(&name[at + 1..])
+            .is_some_and(|ending| ending.starts_with('.'))
+    }) || crate::is_public_suffix(plain)
 }
 
 /// Narrows a domain list so it never matches an excluded site, and (with
 /// `only`) matches nothing outside the selected sites. `None` when nothing is
-/// left. wBlock's FilterListSiteExclusion.restrictDomainList.
-fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<Restricted> {
+/// left. Reachable excluded sites go into `skip` so they never cancel other
+/// lists' rules.
+fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<DomainList> {
     let positives: Vec<String> = domains.include.iter().filter_map(site).collect();
     let regex_includes: Vec<DomainMatcher> = domains
         .include
@@ -1912,6 +1968,12 @@ fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<Restricted> {
         .cloned()
         .collect();
     let negated: Vec<String> = domains.exclude.iter().filter_map(site).collect();
+    // An entity negation (`~name.*`) only reliably negates an entity, not a plain host.
+    let negates = |s: &str| {
+        negated
+            .iter()
+            .any(|n| covers(n, s) && (s.ends_with(".*") || !n.ends_with(".*")))
+    };
     if let Some(only) = &scope.only {
         let mut intersection: Vec<String> = Vec::new();
         for s in only {
@@ -1926,6 +1988,7 @@ fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<Restricted> {
                 }
             }
         }
+        intersection.retain(|h| !negates(h));
         intersection.sort();
         intersection.dedup();
         if intersection.is_empty() {
@@ -1933,29 +1996,20 @@ fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<Restricted> {
         }
         let narrowed = DomainList {
             include: intersection.iter().map(|s| matcher(s)).collect(),
-            exclude: domains.exclude.clone(),
+            ..domains.clone()
         };
-        let mut exclude = scope.exclude.clone();
-        exclude.extend(negated);
         return restrict(
             &narrowed,
             &SiteScope {
-                exclude,
+                exclude: scope.exclude.clone(),
                 only: None,
             },
         );
     }
+    let mut list = domains.clone();
     if positives.is_empty() && regex_includes.is_empty() {
-        let mut list = domains.clone();
-        for s in &scope.exclude {
-            if !negated.iter().any(|n| covers(n, s)) {
-                list.exclude.push(matcher(s));
-            }
-        }
-        return Some(Restricted {
-            list,
-            uncovered: Vec::new(),
-        });
+        list.skip.extend(scope.exclude.iter().map(|s| matcher(s)));
+        return Some(list);
     }
     let kept: Vec<String> = positives
         .iter()
@@ -1965,37 +2019,39 @@ fn restrict(domains: &DomainList, scope: &SiteScope) -> Option<Restricted> {
     if kept.is_empty() && regex_includes.is_empty() {
         return None;
     }
-    let uncovered = scope
-        .exclude
-        .iter()
-        .filter(|s| {
-            kept.iter().any(|h| h != *s && covers(h, s)) && !negated.iter().any(|n| covers(n, s))
-        })
-        .map(|s| matcher(s))
-        .collect();
-    let mut include: Vec<DomainMatcher> = kept.iter().map(|s| matcher(s)).collect();
-    include.extend(regex_includes);
-    Some(Restricted {
-        list: DomainList {
-            include,
-            exclude: domains.exclude.clone(),
-        },
-        uncovered,
-    })
+    let inside = scope.exclude.iter().filter(|s| {
+        (!regex_includes.is_empty()
+            || kept.iter().any(|h| h != *s && (covers(h, s) || overlaps(h, s))))
+            && !negates(s)
+    });
+    list.skip.extend(inside.map(|s| matcher(s)));
+    list.include = kept.iter().map(|s| matcher(s)).collect();
+    list.include.extend(regex_includes);
+    Some(list)
 }
 
 /// Gives a cosmetic or scriptlet rule its narrowed domains, in `raw` too so
 /// the runtime engine applies the same scope as Safari.
-fn narrow(domains: &mut DomainList, raw: &mut String, restricted: Restricted) {
-    *domains = restricted.list;
-    domains.exclude.extend(restricted.uncovered);
+fn narrow(domains: &mut DomainList, raw: &mut String, restricted: DomainList) {
+    *domains = restricted;
     *raw = with_domains(raw, domains);
 }
 
+/// The host a page-only exception (`@@||host^$document`) applies to.
+fn page_host(r: &NetworkRule) -> Option<String> {
+    let page_only = r.exception
+        && !r.scope.is_empty()
+        && r.from.include.is_empty()
+        && r.types.difference(crate::ast::ResourceTypes::DOC).is_empty();
+    page_only
+        .then(|| crate::compile::split_host(&r.pattern))
+        .flatten()
+        .filter(|(_, rest)| rest.starts_with(['^', '/']))
+        .map(|(host, _)| host)
+}
+
 /// Applies a list's site scope to one rule: zero rules when it no longer
-/// applies anywhere, two when a block needs a companion exception for an
-/// excluded subdomain of its scope (#767). A `$badfilter` names a filter, not
-/// pages, so it stays as written and cancels the filter in any list's scope.
+/// applies anywhere or has no valid restated line for the runtime engine.
 fn scoped(rule: Rule, scope: &SiteScope, out: &mut Vec<Rule>) {
     if scope.is_empty() || matches!(&rule, Rule::Network(r) if r.badfilter) {
         out.push(rule);
@@ -2003,26 +2059,30 @@ fn scoped(rule: Rule, scope: &SiteScope, out: &mut Vec<Rule>) {
     }
     match rule {
         Rule::Network(mut r) => {
-            let Some(restricted) = restrict(&r.from, scope) else {
-                return;
-            };
-            let companion = (!restricted.uncovered.is_empty() && !r.exception)
-                .then(|| NetworkRule {
-                    exception: true,
-                    important: false,
-                    from: DomainList {
-                        include: restricted.uncovered,
-                        exclude: Vec::new(),
-                    },
-                    ..r.as_ref().clone()
-                });
-            r.from = restricted.list;
-            // An important block would outrank its companion; the user's
-            // exclusion wins over `important`.
-            r.important &= companion.is_none();
-            for mut r in std::iter::once(*r).chain(companion) {
-                r.raw = restate(&r);
-                out.push(Rule::Network(Box::new(r)));
+            if let Some(host) = page_host(&r) {
+                let page = DomainList {
+                    include: vec![DomainMatcher::Hostname(host.clone())],
+                    ..r.from.clone()
+                };
+                let Some(restricted) = restrict(&page, scope) else {
+                    return;
+                };
+                if scope.only.is_some()
+                    && restricted.include != [DomainMatcher::Hostname(host)]
+                {
+                    r.from = restricted;
+                } else {
+                    r.from.skip.extend(restricted.skip);
+                }
+            } else {
+                let Some(restricted) = restrict(&r.from, scope) else {
+                    return;
+                };
+                r.from = restricted;
+            }
+            if let Some(raw) = restate(&r) {
+                r.raw = raw;
+                out.push(Rule::Network(r));
             }
         }
         Rule::Cosmetic(mut r) => {
@@ -2112,53 +2172,32 @@ fn is_plain_block(rule: &Rule) -> bool {
 }
 
 fn can_ignore_site(site: &str) -> bool {
-    match site.strip_suffix(".*") {
-        Some(name) => domain_top_url(&DomainMatcher::Entity(name.into())).is_some(),
-        None => true,
-    }
+    domain_top_url(&matcher(site)).is_some()
 }
 
-/// Batches the ignore rules that lift a #925 segment on excluded sites into at
-/// most two rules (one `if-domain` array for hosts, one `if-top-url` array for
-/// entities).
+/// Batches the ignore rules that lift a #925 segment on excluded sites into one
+/// host-anchored `if-top-url` rule. The condition is never `if-domain`: WebKit
+/// looks for that anywhere in the page URL, so any page could lift the segment
+/// by naming the site in its query (see `regex::host_top_url`).
 fn ignore_rules(sites: &[String]) -> Vec<WkRule> {
-    let mut hosts = Vec::new();
-    let mut top_urls = Vec::new();
-    for site in sites {
-        match site.strip_suffix(".*") {
-            Some(name) => {
-                if let Some(urls) = domain_top_url(&DomainMatcher::Entity(name.into())) {
-                    top_urls.extend(urls);
-                }
-            }
-            None => hosts.push(format!("*{site}")),
-        }
+    let mut top_urls: Vec<String> = sites
+        .iter()
+        .filter_map(|site| domain_top_url(&matcher(site)))
+        .flatten()
+        .collect();
+    if top_urls.is_empty() {
+        return Vec::new();
     }
-    let mut out = Vec::new();
-    if !hosts.is_empty() {
-        crate::compile::cosmetic::dedup_star_domains(&mut hosts);
-        out.push(WkRule {
-            trigger: WkTrigger {
-                url_filter: ".*".into(),
-                if_domain: Some(hosts),
-                ..Default::default()
-            },
-            action: WkAction::IgnorePreviousRules,
-        });
-    }
-    if !top_urls.is_empty() {
-        top_urls.sort_unstable();
-        top_urls.dedup();
-        out.push(WkRule {
-            trigger: WkTrigger {
-                url_filter: ".*".into(),
-                if_top_url: Some(top_urls),
-                ..Default::default()
-            },
-            action: WkAction::IgnorePreviousRules,
-        });
-    }
-    out
+    top_urls.sort_unstable();
+    top_urls.dedup();
+    vec![WkRule {
+        trigger: WkTrigger {
+            url_filter: ".*".into(),
+            if_top_url: Some(top_urls),
+            ..Default::default()
+        },
+        action: WkAction::IgnorePreviousRules,
+    }]
 }
 
 impl Stats {
@@ -2536,13 +2575,20 @@ mod tests {
         assert_eq!(rules[0]["action"]["type"], "block");
         assert_eq!(rules[1]["action"]["type"], "block");
         assert_eq!(rules[2]["action"]["type"], "ignore-previous-rules");
-        assert!(rules[2]["trigger"]["if-domain"].is_array());
-        assert!(rules[3]["trigger"]["if-top-url"].is_array());
-        assert!(rules[4..].iter().any(|rule| rule["trigger"]["url-filter"]
+        let top_urls = rules[2]["trigger"]["if-top-url"].as_array().unwrap();
+        assert!(top_urls.contains(&json!(crate::compile::regex::host_top_url("*example.com").unwrap())));
+        assert_eq!(top_urls.len(), 2);
+        assert!(rules[2]["trigger"]["if-domain"].is_null());
+        assert!(rules[3..].iter().any(|rule| rule["trigger"]["url-filter"]
             .as_str()
             .unwrap()
             .contains("other")));
         assert_eq!(plan.compile_target(0, &[]).admitted["excluded"], 2);
+        // Only a page on an excluded site lifts the segment; a page that
+        // just carries such a site in its URL does not.
+        let blocked = |page: &str| verdict(&plan, "https://tracker.net/t.js", page, "script", false).blocked;
+        assert!(!blocked("https://example.com/") && !blocked("https://www.example.com:8443/a") && !blocked("https://shop.de/"));
+        assert!(blocked("https://other.org/") && blocked("https://other.org/?http://example.com/"));
     }
 
     #[test]
@@ -2688,7 +2734,8 @@ mod tests {
         );
         let ignores: Vec<Value> = rules(&plan, 0).into_iter().filter(|r| r["action"]["type"] == "ignore-previous-rules").collect();
         assert!(!ignores.is_empty());
-        assert!(ignores.iter().all(|r| r.to_string().contains("other.org")), "{ignores:?}");
+        let other = json!([crate::compile::regex::host_top_url("*other.org").unwrap()]);
+        assert!(ignores.iter().all(|r| r["trigger"]["if-top-url"] == other), "{ignores:?}");
     }
 
     #[test]
@@ -2715,7 +2762,7 @@ mod tests {
         );
         let runtime = scoped.compile_target(0, &[]).output.runtime;
         assert!(
-            runtime.contains(&"example.com,~sub.example.com##div:has-text(Ad)".to_string()),
+            runtime.contains(&"example.com,~~sub.example.com##div:has-text(Ad)".to_string()),
             "{runtime:?}"
         );
     }
@@ -2770,7 +2817,7 @@ mod tests {
     #[test]
     fn site_scope_cases() {
         // (rule, exclude, only, expected substring or None when dropped)
-        let cases: [(&str, &[&str], Option<&[&str]>, Option<&str>); 9] = [
+        let cases: [(&str, &[&str], Option<&[&str]>, Option<&str>); 12] = [
             ("##.ad", &[], Some(&["amazon.*"]), Some("amazon.*##.ad")), // #1032
             (
                 "amazon.*##.ad",
@@ -2790,7 +2837,10 @@ mod tests {
                 None,
                 Some("ebay.it##.ad"),
             ),
-            ("##.ad", &["amazon.*"], None, Some("~amazon.*##.ad")),
+            ("##.ad", &["amazon.*"], None, Some("~~amazon.*##.ad")),
+            ("www.bank.*##.ad", &["bank.example"], None, Some("www.bank.*,~~bank.example##.ad")),
+            ("~mail.*##.ad", &["mail.example.com"], None, Some("~mail.*,~~mail.example.com##.ad")),
+            ("example.com##+js(set, a, 1)", &["sub.example.com"], None, Some("example.com,~~sub.example.com##+js(set, a, 1)")),
             ("~example.com##.ad", &[], Some(&["example.com"]), None),
             ("other.test##.ad", &[], Some(&["example.com"]), None),
             (
@@ -3423,18 +3473,18 @@ mod tests {
             "targets": [{"slot":1,"lists":[{"list":0}]}, {"slot":2,"lists":[{"list":1}]}, {"slot":3,"lists":[{"list":2}]}],
         })).unwrap());
         let shared = ["^[a-z]+://([a-z0-9._-]+\\.)?", ".*", ""];
-        let automata = |t| -> FxHashSet<String> {
+        let automata = |t| -> HashSet<String> {
             let rules = rules(&plan, t);
             let prefixes = rules.iter().map(|r| crate::compile::regex::automaton_prefix(r["trigger"]["url-filter"].as_str().unwrap()));
             prefixes.filter(|p| !shared.contains(&p.as_str())).collect()
         };
-        let per_blocker: Vec<FxHashSet<String>> = (0..3).map(automata).collect();
-        let all: FxHashSet<&String> = per_blocker.iter().flatten().collect();
+        let per_blocker: Vec<HashSet<String>> = (0..3).map(automata).collect();
+        let all: HashSet<&String> = per_blocker.iter().flatten().collect();
         // 40 each of `cdn/ad/*` (a block and its exception), `/ads/*`,
         // `ads/ok/*`, `track/sdk/*` and `log/v*`, and the one exception not
         // anchored at a host. The bare `||ads1.example^` covers `ads1/t/*`.
         assert_eq!(all.len(), 201);
-        let counts: Vec<usize> = per_blocker.iter().map(FxHashSet::len).collect();
+        let counts: Vec<usize> = per_blocker.iter().map(HashSet::len).collect();
         // The first blocker is the wide one, and with room for every block it
         // holds them all, so no exception has a copy.
         assert_eq!(counts, [201, 0, 0]);
@@ -4116,7 +4166,7 @@ mod tests {
         let targets: Vec<TargetSpec> = blockers
             .into_iter()
             .enumerate()
-            .map(|(slot, lists)| TargetSpec { slot: slot as u8 + 1, lists })
+            .map(|(slot, lists)| TargetSpec { slot: slot as u8 + 1, lists, extras: Vec::new() })
             .collect();
         let cosmetics = CosmeticScope {
             sites: SiteScope {
@@ -4134,6 +4184,9 @@ mod tests {
             extras: Vec::new(),
             known_targets: Vec::new(),
             cache_pack_outputs_max_bytes: 0,
+            pack_max_concurrency: 0,
+            retain_parse_cache: false,
+            skip_pack: false,
         })
     }
 
@@ -4233,14 +4286,17 @@ mod tests {
                 },
             ],
             targets: vec![
-                TargetSpec { slot: 1, lists: vec![TargetList { list: 0, shard: None }] },
-                TargetSpec { slot: 2, lists: vec![TargetList { list: 1, shard: None }] },
+                TargetSpec { slot: 1, lists: vec![TargetList { list: 0, shard: None }], extras: Vec::new() },
+                TargetSpec { slot: 2, lists: vec![TargetList { list: 1, shard: None }], extras: Vec::new() },
             ],
             cosmetics: CosmeticScope::default(),
             limits: Limits { rules: 0, bytes: 0 },
             extras: Vec::new(),
             known_targets: Vec::new(),
             cache_pack_outputs_max_bytes: 0,
+            pack_max_concurrency: 0,
+            retain_parse_cache: false,
+            skip_pack: false,
         });
         assert!(uncached_limits.replicated_cache.iter().all(|slot| slot.get().is_none()));
         let fp0 = uncached_limits.fingerprint(0, &[]);
@@ -4296,6 +4352,123 @@ mod tests {
         let too_small = Plan::with_cache(request, &ParseCache::default());
         let err = too_small.check_capacity().expect_err("rule limit must still reject overflow");
         assert!(!err.contains("0 bytes"), "rule-only capacity error should omit zero byte budget: {err}");
+    }
+
+    #[test]
+    fn pack_concurrency_target_extras_skip_pack_and_retain_cache() {
+        let mut req = one_list_request(&format!("||capped-pack.example^\n{}", wide_text(0)));
+        req.limits.rules = share_of_rules(&req, 0.45);
+        req.cache_pack_outputs_max_bytes = 1 << 30;
+        clear_pack_cache();
+        let ref_plan = Plan::with_cache(req.clone(), &ParseCache::default());
+        let budget = ref_plan.measured_slots().iter().map(|s| s.bytes).sum::<usize>() / 2;
+        req.pack_max_concurrency = 1;
+        req.cache_pack_outputs_max_bytes = budget;
+        clear_pack_cache();
+        let capped = Plan::with_cache(req, &ParseCache::default());
+        assert_eq!(capped.measured_slots(), ref_plan.measured_slots());
+        let kept_bytes: usize = capped.pack_outputs.lock().unwrap().iter().flatten().map(|(_, o)| o.output.webkit.as_str().len()).sum();
+        assert!(kept_bytes > 0 && kept_bytes <= budget);
+
+        let compat = Extra { text: "||compat-slot.example^\n".into(), trusted: true, every_blocker: true };
+        let own = Extra { text: "zapped.example##.banner\n||zapped-extra.example^\n".into(), trusted: true, every_blocker: false };
+        let mut req = one_list_request("||slot-own-extras.example^\n");
+        req.limits = Limits::default();
+        req.cache_pack_outputs_max_bytes = 1 << 25;
+        req.extras = vec![compat.clone()];
+        req.targets[4].extras = vec![compat.clone(), own.clone()];
+        req.skip_pack = true;
+        clear_pack_cache();
+        let scan = Plan::with_cache(req.clone(), &ParseCache::default());
+        assert!(PACK_CACHE.lock().unwrap().is_none() && scan.capacity().is_none());
+        req.skip_pack = false;
+        let plan = Plan::with_cache(req.clone(), &ParseCache::default());
+        let slot5_extras = vec![compat, own];
+        let slot5_fp = plan.fingerprint(4, &slot5_extras);
+        assert!(plan.measured_slots()[4].rules >= 2 && scan.fingerprint(4, &slot5_extras) == slot5_fp);
+        let taken = plan.compile_unless(4, &slot5_extras, None).expect("takes cached output");
+        assert!(taken.fingerprint == slot5_fp && taken.output.webkit.as_str().contains("zapped.example"));
+        clear_pack_cache();
+        req.skip_pack = true;
+        req.known_targets = vec![Some(KnownTarget { fingerprint: format!("{:016x}", plan.fingerprint(0, &req.extras)), rules: 150_001, bytes: 1000 })];
+        assert!(Plan::with_cache(req, &ParseCache::default()).capacity().is_some());
+
+        let cache = ParseCache::default();
+        for (a, b, retain) in [("||ka.example^", "||kb.example^", true), ("||kc.example^", "||kd.example^", false), ("||ke.example^", "||kf.example^", true)] {
+            let mut req = two_list_request(a, b, json!({}));
+            req.retain_parse_cache = retain;
+            let _ = Plan::with_cache(req, &cache);
+        }
+        assert_eq!(cache.entries().len(), 4);
+    }
+
+    #[test]
+    fn wide_fallback_refreshes_replicated_cosmetic_exceptions() {
+        let mut left = String::new();
+        for i in 0..12 {
+            left.push_str(&format!("||blk-{i}.example^\n"));
+        }
+        left.push_str("##.promo-slot\n");
+        let right = "example.org#@#.promo-slot\n";
+        let mut req = two_list_request(&left, right, json!({}));
+        req.limits = Limits { rules: 1, bytes: 0 };
+        clear_pack_cache();
+        let first = Plan::with_cache(req.clone(), &ParseCache::default());
+        assert!(first.wide.is_none(), "tight limit should fall back past wide packing");
+        let second = Plan::with_cache(req, &ParseCache::default());
+        assert_eq!(first.fingerprint(0, &[]), second.fingerprint(0, &[]));
+        let target0 = first.compile_target(0, &[]);
+        assert!(
+            target0.output.webkit.as_str().contains("\"*example.org\""),
+            "fallback target must still replicate cross-slot cosmetic exceptions"
+        );
+    }
+
+    #[test]
+    fn cosmetic_target_fingerprint_tracks_held_cosmetic_exceptions() {
+        let mut base = String::new();
+        for i in 0..10 {
+            base.push_str(&format!("||net-{i}.example^\n"));
+        }
+        base.push_str("##.promo-slot\n");
+        let with_exc = format!("{base}example.org#@#.promo-slot\n");
+
+        let make = |text: String| PlanRequest {
+            safari: (18, 0),
+            lists: vec![ListSpec {
+                id: "main".into(),
+                text,
+                path: None,
+                cache_key: None,
+                trusted: false,
+                scope: SiteScope::default(),
+            }],
+            targets: vec![
+                TargetSpec { slot: 1, lists: vec![TargetList { list: 0, shard: None }], extras: Vec::new() },
+                TargetSpec { slot: 2, lists: Vec::new(), extras: Vec::new() },
+            ],
+            cosmetics: CosmeticScope::default(),
+            limits: Limits::default(),
+            extras: Vec::new(),
+            known_targets: Vec::new(),
+            cache_pack_outputs_max_bytes: 0,
+            pack_max_concurrency: 0,
+            retain_parse_cache: false,
+            skip_pack: false,
+        };
+
+        clear_pack_cache();
+        let before = Plan::with_cache(make(base), &ParseCache::default());
+        let ct = before.wide.as_ref().and_then(|w| w.cosmetic_target).expect("dedicated cosmetic slot");
+        assert!(before.assigned(ct, 0).is_none(), "cosmetic slot must not directly own the list");
+        let fp_before = before.fingerprint(ct, &[]);
+
+        clear_pack_cache();
+        let after = Plan::with_cache(make(with_exc), &ParseCache::default());
+        assert_eq!(after.wide.as_ref().and_then(|w| w.cosmetic_target), Some(ct));
+        assert_ne!(after.fingerprint(ct, &[]), fp_before, "cosmetic slot fingerprint must change when held exceptions change");
+        let compiled = after.compile_unless(ct, &[], Some(fp_before)).expect("stale cosmetic slot must recompile");
+        assert!(compiled.output.webkit.as_str().contains("\"*example.org\""));
     }
 }
 

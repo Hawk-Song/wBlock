@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "（%@件のルール）";
 "%@ rules" = "%@件のルール";
-"(\\(sourceCount.formatted()) source rules)" = "（\\(sourceCount.formatted())件のソースルール）";
 "(pending)" = "（保留中）";
 "1." = "1.";
 "1h" = "1時間";
 "2." = "2.";
 "7d" = "7日";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count)件";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "セルビア語、モンテネグロ語、クロアチア語、ボスニア語のウェブサイトの広告をブロックします。";
 "A filter list with this name already exists." = "この名前のフィルターリストはすでに存在します。";
 "A filter list with this URL already exists in wBlock." = "このURLのフィルターリストはすでにwBlockに登録されています。";
@@ -340,7 +334,6 @@
 "Keep All" = "すべて保持";
 "Keeps the app in portrait even if the device is rotated." = "デバイスを回転させてもアプリを縦向きのままにします。";
 "Languages: %@" = "言語：%@";
-"Languages: \\(languageSummary)" = "言語：\\(languageSummary)";
 "last updated %@" = "最終アップデート：%@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "%d行目は有効なフィルタールールではありません。";
@@ -366,7 +359,6 @@
 "Next" = "次へ";
 "next" = "次へ";
 "Next: %@" = "次回：%@";
-"Next: \\(compactStatusLine)" = "次回：\\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "高度なルールが見つからないため、フィルターエンジンをクリアしています";
 "No background run recorded" = "バックグラウンド実行の記録がありません";
 "No Content Available" = "表示できる内容がありません";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "設定 → アプリ → Safari → 機能拡張";
 "Setup Instructions" = "設定手順";
 "Show Enabled Only" = "有効なものだけ表示";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "プレビューを表示中（\\(formatFileSize(previewLength)) / \\(formatFileSize(script.content.count))）";
 "Site Settings" = "サイト設定";
 "Size:" = "サイズ：";
 "Skipped overlapping apply request" = "重複した適用リクエストをスキップしました";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "自動アップデート：%@";
 "That doesn't look like a filter list." = "フィルターリストではないようです。";
 "That name is already used by another filter list." = "その名前はすでに別のフィルターリストで使用されています。";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "「\\(bypassScript.name)」ユーザースクリプトには「\\(filterName)」が必要です";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Title is required." = "名前を入力してください。";
 "Too many pending tasks" = "保留中のタスクが多すぎます";
 "Trace" = "トレース";
-"Trust: \\(trust.capitalized)" = "信頼性：\\(trust.capitalized)";
 "Unable to access shared container" = "共有コンテナにアクセスできません";
 "Unapplied Filter Changes" = "未適用のフィルター変更";
 "Unavailable" = "利用できません";
@@ -570,7 +559,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Updating disabled sites..." = "無効化サイトを更新中…";
 "Updating…" = "アップデート中…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "URLパターン（\\(script.matches.count)）";
 "URLs" = "URL";
 "Use existing iCloud setup?" = "既存のiCloud設定を使用しますか？";
 "Use iCloud Setup" = "iCloud設定を使用";
@@ -587,8 +575,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Userstyles" = "ユーザースタイル";
 "v%@" = "v%@";
 "Version %@" = "バージョン%@";
-"Version \\(filter.version)" = "バージョン\\(filter.version)";
-"Version \\(script.version)" = "バージョン\\(script.version)";
 "Vietnamese adblock filter list." = "ベトナム向けの広告ブロック用フィルターリスト。";
 "Delete Script" = "スクリプトを削除";
 "Delete Style" = "スタイルを削除";
@@ -602,7 +588,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "wBlock" = "wBlock";
 "wBlock filter update started." = "wBlockフィルターのアップデートを開始しました。";
 "wBlock will fetch and enable the script automatically." = "wBlockがスクリプトをダウンロードしてオンにします。";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "iCloud（\\(remoteConfigUpdatedAtText)）に既存のwBlock設定が見つかりました。初期設定をスキップしてその設定を使用できます。";
 "Web extension %@" = "機能拡張%@";
 "Whitelist" = "許可リスト";
 "Whitelisted" = "許可済み";
@@ -1310,16 +1295,13 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Edit Redirect" = "リダイレクトを編集";
 "No Regex Redirects" = "正規表現リダイレクトはありません";
 "No Matching Redirects" = "一致するリダイレクトはありません";
-"Applied to Safari" = "Safariに適用済み";
+"Saved" = "保存済み";
 "Applying to Safari…" = "Safariに適用中…";
-"Apply Now" = "今すぐ適用";
 "Unapplied Changes" = "未適用の変更";
 "Apply pending filter and redirect changes to Safari." = "保留中のフィルターおよびリダイレクトの変更をSafariに適用します。";
-"Changes apply automatically, or apply now to force a rebuild." = "変更は自動的に適用されます。「今すぐ適用」で強制的に再構築することもできます。";
 "Filtering is paused" = "フィルタリングは一時停止中です";
 "Resume filtering to apply redirect rules in Safari." = "Safariにリダイレクトルールを適用するにはフィルタリングを再開してください。";
 "Could not save redirect rules" = "リダイレクトルールを保存できませんでした";
-"Safari Redirects" = "Safariリダイレクト";
 "Safari Address Bar" = "Safariのアドレスバー";
 "Safari default" = "Safariのデフォルト";
 "Search Engine" = "検索エンジン";
@@ -1358,3 +1340,26 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Total" = "合計";
 "URL Patterns" = "URLパターン";
 "Applies To" = "適用先";
+"Same Match Pattern" = "一致パターンが重複しています";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "これらのリダイレクトは同じパターンを使用しています。一致するURLに適用できるのは1つだけです。";
+"Delete List?" = "リストを削除しますか？";
+"Delete Script?" = "スクリプトを削除しますか？";
+"Delete Style?" = "スタイルを削除しますか？";
+"Delete \"%@\"? This removes the list and cannot be undone." = "「%@」を削除しますか？リストが削除され、元に戻せません。";
+"Delete \"%@\"? This removes the script and cannot be undone." = "「%@」を削除しますか？スクリプトが削除され、元に戻せません。";
+"Delete \"%@\"? This removes the style and cannot be undone." = "「%@」を削除しますか？スタイルが削除され、元に戻せません。";
+"Priority" = "優先度";
+"Priority %d" = "優先度 %d";
+"Higher numbers run first (1–999)." = "数値が大きいほど優先されます（1–999）。";
+"Prefix" = "先頭";
+"Suffix" = "末尾";
+"Both" = "両方";
+"Search redirect type" = "検索リダイレクトの種類";
+"Default Engine" = "デフォルト検索エンジン";
+"Keyword Search" = "キーワード検索";
+"Keyword" = "キーワード";
+"Keyword (e.g. wiki)" = "キーワード（例: wiki）";
+"Keyword position" = "キーワードの位置";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "Safariのアドレスバー検索がキーワードで始まるか終わる場合（例: wiki 検索語 または 検索語 wiki）にリダイレクトします。キーワードルールは既定で優先度10になり、通常の検索エンジンリダイレクトより優先されます。";
+"Pick a site to fill the keyword and search URL, or enter your own." = "サイトを選んでキーワードと検索URLを入力するか、独自に入力してください。";
+"This keyword search redirect is already added." = "このキーワード検索リダイレクトはすでに追加されています。";

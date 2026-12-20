@@ -9,83 +9,48 @@ import Foundation
 // PendingFilterUpdateRevisions, StagedFilterDownloads, SharedAutoUpdateLease,
 // and FileLock / SuspensionGuard / SuspensionShield.
 
-private func fail(_ message: String) -> Never {
-    fputs("FAIL: \(message)\n", stderr)
-    exit(1)
-}
-
-private func expect(_ condition: Bool, _ message: String) {
-    if !condition { fail(message) }
-}
-
+private func fail(_ message: String) -> Never { fputs("FAIL: \(message)\n", stderr); exit(1) }
+private func expect(_ condition: Bool, _ message: String) { if !condition { fail(message) } }
 private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String) {
     if actual != expected { fail("\(message): actual=\(String(describing: actual)) expected=\(String(describing: expected))") }
 }
-
 private final class EventLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var events: [String] = []
-    func record(_ e: String) { lock.lock(); events.append(e); lock.unlock() }
-    func snapshot() -> [String] { lock.lock(); defer { lock.unlock() }; return events }
+    private let lock = NSLock(); private var events: [String] = []
+    func record(_ e: String) { lock.withLock { events.append(e) } }
+    func snapshot() -> [String] { lock.withLock { events } }
 }
-
 private actor Gate {
-    private var opened = false
-    private var cont: CheckedContinuation<Void, Never>?
-    func wait() async { if opened { return }; await withCheckedContinuation { cont = $0 } }
+    private var opened = false, cont: CheckedContinuation<Void, Never>?
+    func wait() async { if !opened { await withCheckedContinuation { cont = $0 } } }
     func release() { opened = true; cont?.resume(); cont = nil }
 }
-
-private actor CompletionFlag {
-    private(set) var completed = false
-    func mark() { completed = true }
-}
-
+private actor CompletionFlag { private(set) var completed = false; func mark() { completed = true } }
 private final class AtomicCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func increment() { lock.lock(); count += 1; lock.unlock() }
-    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    private let lock = NSLock(); private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
-
 private final class FakeActivitySystem: @unchecked Sendable {
     private let serialQueue: DispatchQueue?
     let condition = NSCondition()
-    var bodies: [@Sendable (Bool) -> Void] = []
-    var openActivities = 0
-    var totalStarted = 0
-    var noBackgroundTime = false
-
-    init(serial: Bool = false) {
-        self.serialQueue = serial ? DispatchQueue(label: "test.serial.expiring-activity") : nil
-    }
-
+    var bodies: [@Sendable (Bool) -> Void] = [], openActivities = 0, totalStarted = 0, noBackgroundTime = false
+    init(serial: Bool = false) { self.serialQueue = serial ? DispatchQueue(label: "test.serial.expiring-activity") : nil }
     func begin(_ body: @escaping @Sendable (Bool) -> Void) {
-        condition.lock()
-        let expiredAtOnce = noBackgroundTime
-        bodies.append(body); openActivities += 1; totalStarted += 1
-        condition.unlock()
-        let work: @Sendable () -> Void = { [self] in
-            body(expiredAtOnce)
-            condition.lock(); openActivities -= 1; condition.broadcast(); condition.unlock()
-        }
+        condition.lock(); let expiredAtOnce = noBackgroundTime; bodies.append(body); openActivities += 1; totalStarted += 1; condition.broadcast(); condition.unlock()
+        let work: @Sendable () -> Void = { [self] in body(expiredAtOnce); condition.lock(); openActivities -= 1; condition.broadcast(); condition.unlock() }
         if let q = serialQueue { q.async(execute: work) } else { Thread.detachNewThread(work) }
     }
-
     func expire() {
         condition.lock(); let body = bodies.last!; openActivities += 1; condition.unlock()
-        Thread.detachNewThread { [self] in
-            body(true)
-            condition.lock(); openActivities -= 1; condition.broadcast(); condition.unlock()
-        }
+        Thread.detachNewThread { [self] in body(true); condition.lock(); openActivities -= 1; condition.broadcast(); condition.unlock() }
     }
-
     func waitForActivities(_ count: Int, timeout: TimeInterval = 2) -> Bool {
-        condition.lock(); defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(timeout)
-        while openActivities != count { if !condition.wait(until: deadline) { return false } }
-        return true
+        condition.lock(); defer { condition.unlock() }; let deadline = Date().addingTimeInterval(timeout)
+        while openActivities != count { if !condition.wait(until: deadline) { return false } }; return true
     }
+}
+@MainActor private func openStore(_ dir: URL) async -> ProtobufDataManager {
+    let m = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: dir); await m.loadData(); return m
 }
 
 @main
@@ -122,6 +87,31 @@ struct AutoUpdateAndLocksSuite {
             .appendingPathComponent("wblock-autoupdate-locks-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+
+        expectEqual([Double.nan, .infinity, -1, 0, 0.5, 3, 200].map(BackgroundUpdateSchedule.intervalHours),
+                    [6, 6, 6, 6, 1, 3, 168], "shared scheduler interval")
+        let now = Date(timeIntervalSince1970: 100_000)
+        for (next, last, delay): (Int64, Int64, TimeInterval) in [
+            (0, 0, 60), (0, 99_900, 3500), (100_900, 99_900, 900), (103_600, 100_000, 3600),
+            (0, 999_999, 60), (999_999, 999_999, 60), (99_950, 99_900, 60)
+        ] {
+            let date = BackgroundUpdateSchedule.earliestBeginDate(
+                now: now, intervalHours: 1, nextEligibleTime: next, lastCheckTime: last)
+            expectEqual(date.timeIntervalSince(now), delay, "schedule after clock change or retry")
+        }
+        let logURL = root.appendingPathComponent("test.log")
+        DispatchQueue.concurrentPerform(iterations: 100) { i in
+            SharedLogFile.append("line-\(i)", to: "test.log", containerURL: root)
+        }
+        let lines = try String(contentsOf: logURL, encoding: .utf8).split(separator: "\n")
+        expectEqual(Set(lines.compactMap { $0.split(separator: " ").last.map(String.init) }),
+                    Set((0..<100).map { "line-\($0)" }), "concurrent log lines stay intact")
+        expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".test.log.lock").path),
+               "diagnostics must not take an app group file lock")
+        try Data(repeating: 65, count: SharedLogFile.byteLimit).write(to: logURL)
+        SharedLogFile.append("trim", to: "test.log", containerURL: root)
+        let trimmed = try Data(contentsOf: logURL)
+        expect(trimmed.count <= SharedLogFile.byteLimit / 2, "log is still bounded")
 
         await testWorkLifetime()
         testPopupStatus(root: root.appendingPathComponent("popup-status"))
@@ -214,7 +204,15 @@ struct AutoUpdateAndLocksSuite {
 
         var saves = 0; let cA = mA.didSaveData.sink { saves += 1 }; defer { cA.cancel() }
         let verBefore = try! String(contentsOf: verURL, encoding: .utf8), pbBefore = try! Data(contentsOf: pbURL)
-        await mA.setAutoUpdateIsRunning(true)
+        await mA.recordAutoUpdateAttempt(at: 600, staging: false)
+        let interrupted = AutoUpdateStateStore.read(in: mgrDir)?.state
+        expect(interrupted?.lastCheckTime == 600 && interrupted?.nextEligibleTime == 600 &&
+               interrupted?.runningSinceTimestamp == 600 && interrupted?.isRunning == true,
+               "interrupted first attempt stays due")
+        await mA.setAutoUpdateNextEligibleTime(800)
+        await mA.recordAutoUpdateAttempt(at: 650, staging: true)
+        expect(mA.autoUpdateNextEligibleTime == 800 && mA.autoUpdateRunningSinceTimestamp == 600,
+               "extension preserves existing deadline and app ownership")
         await mA.recordFilterCheckProgress(validators: ["f-new": ("\"new-etag\"", "Mon, 01 Jan 2026 00:00:00 GMT")], checkedTimes: ["f-new": 777])
         await mA.recordAutoUpdateTaskStart(.appRefresh)
         expect(AutoUpdateStateStore.exists(in: mgrDir) && saves == 0
@@ -265,81 +263,61 @@ struct AutoUpdateAndLocksSuite {
         let outcomes = [idA: oA, idB: oB], newTotal = oA.safariRulesCount + oB.safariRulesCount
 
         let dataDir = root.appendingPathComponent("data", isDirectory: true)
-        let app = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: dataDir); await app.loadData()
+        let app = await openStore(dataDir)
         _ = await app.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 900, idB: 800], approachingIdentifiers: [], targets: targets)
         _ = await app.saveDataImmediately()
-        let helper = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: dataDir); await helper.loadData()
+        let helper = await openStore(dataDir)
 
         expect(!(await SharedAutoUpdateManager.recordRebuiltRuleCounts(targets: targets, outcomes: [idA: oA], dataManager: helper))
                && helper.lastRuleCount == 1700 && helper.ruleCountsByCategory[idA] == 900, "unfinished rebuild stores nothing")
-
         var appSawSave = false; let obs = app.didSaveData.sink { appSawSave = true }; defer { obs.cancel() }
-        expect(await SharedAutoUpdateManager.recordRebuiltRuleCounts(targets: targets, outcomes: outcomes, dataManager: helper)
-               && helper.lastRuleCount == newTotal, "finished rebuild records total")
-        expect(await app.refreshFromDiskIfModified() && appSawSave && app.lastRuleCount == newTotal
-               && app.ruleCountsByCategory[idA] == Int32(oA.safariRulesCount) && app.ruleCountsByCategory[idB] == Int32(oB.safariRulesCount), "open app sees helper write")
+        let recorded = await SharedAutoUpdateManager.recordRebuiltRuleCounts(targets: targets, outcomes: outcomes, dataManager: helper)
+        let refreshedApp = await app.refreshFromDiskIfModified()
+        let reopenedCount = await openStore(dataDir).lastRuleCount
+        expect(recorded && helper.lastRuleCount == newTotal && refreshedApp && appSawSave && app.lastRuleCount == newTotal
+               && app.ruleCountsByCategory[idA] == Int32(oA.safariRulesCount) && app.ruleCountsByCategory[idB] == Int32(oB.safariRulesCount)
+               && reopenedCount == newTotal, "finished rebuild records & syncs total")
 
-        let relaunched = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: dataDir); await relaunched.loadData()
-        expectEqual(relaunched.lastRuleCount, newTotal, "relaunch reads total")
-
-        // Same-total rewrite advances revision
         let revBefore = helper.ruleCountsRevision
-        _ = await helper.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 5, idB: newTotal - 5], approachingIdentifiers: [], targets: targets)
-        _ = await helper.saveDataImmediately()
-        expect(helper.ruleCountsRevision == revBefore + 1 && helper.lastRuleCount == newTotal, "same-total advances revision")
-        expect(await app.refreshFromDiskIfModified() && app.ruleCountsRevision == helper.ruleCountsRevision && app.ruleCountsByCategory[idA] == 5, "app sees same-total split")
+        _ = await helper.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 5, idB: newTotal - 5], approachingIdentifiers: [], targets: targets); _ = await helper.saveDataImmediately()
+        let refreshedRev = await app.refreshFromDiskIfModified()
+        expect(helper.ruleCountsRevision == revBefore + 1 && helper.lastRuleCount == newTotal && refreshedRev
+               && app.ruleCountsRevision == helper.ruleCountsRevision && app.ruleCountsByCategory[idA] == 5, "same-total advances revision")
 
-        // Cleared rebuild stores zeros
         expect(await SharedAutoUpdateManager.recordClearedRuleCounts(targets: targets, dataManager: helper) && helper.lastRuleCount == 0 && helper.ruleCountsByCategory[idA] == 0, "cleared zeros")
         _ = await app.refreshFromDiskIfModified(); expectEqual(app.lastRuleCount, 0, "app sees cleared total")
 
-        // Approaching threshold flags stored as given
-        let threshold = ContentBlockerService.approachingRuleLimitThreshold
-        expectEqual(threshold, 120_000, "80% Safari limit")
+        let threshold = ContentBlockerService.approachingRuleLimitThreshold; expectEqual(threshold, 120_000, "80% Safari limit")
         _ = await helper.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: threshold, idB: 5], approachingIdentifiers: [], targets: targets)
         expectEqual(helper.categoriesApproachingLimit, [], "unflagged stays unflagged")
         _ = await helper.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: threshold, idB: 5], approachingIdentifiers: [idA], targets: targets)
         expectEqual(helper.categoriesApproachingLimit, [idA], "flagged stored")
 
-        // Concurrent writers keep revisions unique
-        let concDir = root.appendingPathComponent("conc", isDirectory: true)
-        let seed = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: concDir); await seed.loadData()
+        let concDir = root.appendingPathComponent("conc", isDirectory: true), seed = await openStore(concDir)
         _ = await seed.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 900, idB: 800], approachingIdentifiers: [], targets: targets)
         _ = await seed.saveDataImmediately(); let baseRev = seed.ruleCountsRevision
-        let rdr = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: concDir)
-        let w1 = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: concDir)
-        let w2 = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: concDir)
-        await rdr.loadData(); await w1.loadData(); await w2.loadData()
+        let rdr = await openStore(concDir), w1 = await openStore(concDir), w2 = await openStore(concDir)
         async let c1 = w1.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 1000, idB: 700], approachingIdentifiers: [], targets: targets)
         async let c2 = w2.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 650, idB: 1050], approachingIdentifiers: [], targets: targets)
         let (s1, s2) = await (c1, c2); expect(s1 && s2, "concurrent commits")
-        let fresh = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: concDir); await fresh.loadData()
-        let split = (fresh.ruleCountsByCategory[idA], fresh.ruleCountsByCategory[idB])
+        let fresh = await openStore(concDir), split = (fresh.ruleCountsByCategory[idA], fresh.ruleCountsByCategory[idB])
         expect(fresh.ruleCountsRevision == baseRev + 2 && fresh.lastRuleCount == 1700 && (split == (1000, 700) || split == (650, 1050)), "atomic split & unique revisions")
         _ = await rdr.refreshFromDiskIfModified(); expectEqual(rdr.ruleCountsRevision, fresh.ruleCountsRevision, "reader converges")
 
-        // Awaited counts are durable immediately
-        let durDir = root.appendingPathComponent("durable", isDirectory: true)
-        let dw = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: durDir); await dw.loadData()
+        let durDir = root.appendingPathComponent("durable", isDirectory: true), dw = await openStore(durDir)
         _ = await dw.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 1234, idB: 5], approachingIdentifiers: [], targets: targets)
-        let dr = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: durDir); await dr.loadData()
-        expect(dr.lastRuleCount == 1239 && dr.ruleCountsByCategory[idA] == 1234, "durable before return")
+        let dr = await openStore(durDir); expect(dr.lastRuleCount == 1239 && dr.ruleCountsByCategory[idA] == 1234, "durable before return")
 
-        // Failed commit reports false and preserves stored counts + AppliedRuleCountsSync
-        let refDir = root.appendingPathComponent("refused", isDirectory: true)
-        let rApp = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: refDir), rHelp = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: refDir)
-        await rApp.loadData(); await rHelp.loadData()
+        let refDir = root.appendingPathComponent("refused", isDirectory: true), rApp = await openStore(refDir), rHelp = await openStore(refDir)
         var sync = ProtobufDataManager.AppliedRuleCountsSync()
         expect(await rApp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 900, idB: 800], approachingIdentifiers: [], targets: targets), "seed refused")
         sync.matched(storeRevision: rApp.ruleCountsRevision); let seedRev = rApp.ruleCountsRevision
-
         try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: refDir.path)
         let refused = await rApp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 1, idB: 2], approachingIdentifiers: [], targets: targets)
         let refusedRebuild = await SharedAutoUpdateManager.recordRebuiltRuleCounts(targets: targets, outcomes: outcomes, dataManager: rApp)
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: refDir.path)
         expect(!refused && !refusedRebuild, "read-only reports false")
-        sync.refused(storeRevision: rApp.ruleCountsRevision)
-        _ = await rApp.refreshFromDiskIfModified()
+        sync.refused(storeRevision: rApp.ruleCountsRevision); _ = await rApp.refreshFromDiskIfModified()
         expect(sync.isUnsaved && !sync.shouldAdopt(storeRevision: rApp.ruleCountsRevision, runInProgress: false), "own echo ignored")
         _ = await rHelp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 1000, idB: 700], approachingIdentifiers: [], targets: targets)
         _ = await rApp.refreshFromDiskIfModified()
@@ -347,44 +325,34 @@ struct AutoUpdateAndLocksSuite {
                && sync.shouldAdopt(storeRevision: rApp.ruleCountsRevision, runInProgress: false) && rApp.ruleCountsByCategory[idA] == 1000, "adopts foreign helper revision")
         sync.matched(storeRevision: rApp.ruleCountsRevision); expect(!sync.isUnsaved, "matched clears unsaved")
 
-        // Refused version write after data write is adopted on read-back
-        let verDir = root.appendingPathComponent("refused-ver", isDirectory: true)
-        let vApp = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: verDir); await vApp.loadData()
+        let verDir = root.appendingPathComponent("refused-ver", isDirectory: true), vApp = await openStore(verDir)
         _ = await vApp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 900, idB: 800], approachingIdentifiers: [], targets: targets)
         var vSync = ProtobufDataManager.AppliedRuleCountsSync(); vSync.matched(storeRevision: vApp.ruleCountsRevision)
         let verURL = verDir.appendingPathComponent("wblock_data.version")
         try? FileManager.default.removeItem(at: verURL); try? FileManager.default.createDirectory(at: verURL, withIntermediateDirectories: true)
         expect(!(await vApp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 5, idB: 6], approachingIdentifiers: [], targets: targets)), "blocked version reports false")
         vSync.refused(storeRevision: vApp.ruleCountsRevision)
-        let vRead = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: verDir); await vRead.loadData()
-        expect(vRead.lastRuleCount == 11 && !vSync.shouldAdopt(storeRevision: vApp.ruleCountsRevision, runInProgress: false), "data written; held until read-back")
+        expect((await openStore(verDir)).lastRuleCount == 11 && !vSync.shouldAdopt(storeRevision: vApp.ruleCountsRevision, runInProgress: false), "data written; held until read-back")
         _ = await vApp.refreshFromDiskIfModified()
         expect(vSync.shouldAdopt(storeRevision: vApp.ruleCountsRevision, runInProgress: false) && vApp.ruleCountsByCategory[idA] == 5, "adopted on read-back")
         try? FileManager.default.removeItem(at: verURL)
         expect(await vApp.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 7, idB: 8], approachingIdentifiers: [], targets: targets) && vApp.lastRuleCount == 15, "retry succeeds")
 
-        // Partial pause & partial rebuild keep uncleared/failed blocker counts & flags
-        let pDir = root.appendingPathComponent("partial", isDirectory: true)
-        let pStore = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: pDir); await pStore.loadData()
+        let pStore = await openStore(root.appendingPathComponent("partial", isDirectory: true))
         _ = await pStore.updateAppliedRuleCounts(countsByBundleIdentifier: [idA: 900, idB: 800], approachingIdentifiers: [idB], targets: targets)
         expect(await SharedAutoUpdateManager.recordClearedRuleCounts(targets: targets, keepingStored: [idB], dataManager: pStore)
-               && pStore.ruleCountsByCategory[idA] == 0 && pStore.ruleCountsByCategory[idB] == 800
-               && pStore.lastRuleCount == 800 && pStore.categoriesApproachingLimit == [idB], "partial pause")
+               && pStore.ruleCountsByCategory[idA] == 0 && pStore.ruleCountsByCategory[idB] == 800 && pStore.lastRuleCount == 800 && pStore.categoriesApproachingLimit == [idB], "partial pause")
         let o1200 = ContentBlockerService.ContentBlockerTargetOutcome(safariRulesCount: 1200, truncatedRuleCount: 0, advancedRulesText: nil, reusedCachedBase: false, outputChanged: true, admittedSourceRuleCountsByFilterID: [:])
         let o1400 = ContentBlockerService.ContentBlockerTargetOutcome(safariRulesCount: 1400, truncatedRuleCount: 0, advancedRulesText: nil, reusedCachedBase: false, outputChanged: true, admittedSourceRuleCountsByFilterID: [:])
         expect(await SharedAutoUpdateManager.recordRebuiltRuleCounts(targets: targets, outcomes: [idA: o1200, idB: o1400], keepingStored: [idB], dataManager: pStore)
-               && pStore.ruleCountsByCategory[idA] == 1200 && pStore.ruleCountsByCategory[idB] == 800
-               && pStore.lastRuleCount == 2000 && pStore.categoriesApproachingLimit == [idB], "partial rebuild")
+               && pStore.ruleCountsByCategory[idA] == 1200 && pStore.ruleCountsByCategory[idB] == 800 && pStore.lastRuleCount == 2000 && pStore.categoriesApproachingLimit == [idB], "partial rebuild")
 
-        // outputFileContainsRules size/byte check
         let inertBytes = Data(ContentBlockerService.inertContentBlockerRulesJSON.utf8)
-        let inertURL = root.appendingPathComponent("inert.json"); try inertBytes.write(to: inertURL)
-        let sameSizeURL = root.appendingPathComponent("same.json"); try Data(repeating: UInt8(ascii: " "), count: inertBytes.count).write(to: sameSizeURL)
-        let realURL = root.appendingPathComponent("real.json"); try Data("[{\"trigger\":{\"url-filter\":\"a\"},\"action\":{\"type\":\"block\"}}]".utf8).write(to: realURL)
-        expect(!SharedAutoUpdateManager.outputFileContainsRules(at: inertURL)
-               && SharedAutoUpdateManager.outputFileContainsRules(at: sameSizeURL)
-               && SharedAutoUpdateManager.outputFileContainsRules(at: realURL)
-               && !SharedAutoUpdateManager.outputFileContainsRules(at: root.appendingPathComponent("missing.json")), "outputFileContainsRules")
+        let inertURL = root.appendingPathComponent("inert.json"), sameSizeURL = root.appendingPathComponent("same.json"), realURL = root.appendingPathComponent("real.json")
+        try inertBytes.write(to: inertURL); try Data(repeating: UInt8(ascii: " "), count: inertBytes.count).write(to: sameSizeURL)
+        try Data("[{\"trigger\":{\"url-filter\":\"a\"},\"action\":{\"type\":\"block\"}}]".utf8).write(to: realURL)
+        expect(!SharedAutoUpdateManager.outputFileContainsRules(at: inertURL) && SharedAutoUpdateManager.outputFileContainsRules(at: sameSizeURL)
+               && SharedAutoUpdateManager.outputFileContainsRules(at: realURL) && !SharedAutoUpdateManager.outputFileContainsRules(at: root.appendingPathComponent("missing.json")), "outputFileContainsRules")
     }
 
     // MARK: - 5. PendingFilterUpdateRevisions
@@ -552,7 +520,24 @@ struct AutoUpdateAndLocksSuite {
         let holder = FileLock(filePath: path, suspension: nil)!; expect(holder.tryLock(), "bare holder")
         let contender = FileLock(filePath: path, suspension: guardObj)!, opened = sys.bodies.count
         expect(!contender.lock(before: Date().addingTimeInterval(0.3)) && sys.bodies.count - opened == 1 && sys.waitForActivities(0), "contended wait opens 1 activity")
+        // Make the file available after expiration but before the next flock retry.
+        let finished = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            let waiter = FileLock(filePath: path, suspension: guardObj)!
+            expect(!waiter.lock(before: Date().addingTimeInterval(2)), "expired waiter must not enter the critical section")
+            finished.signal()
+        }
+        expect(sys.waitForActivities(1), "waiter started")
+        usleep(2_000)
+        sys.expire()
+        let expirationLimit = Date().addingTimeInterval(1)
+        while !guardObj.isRefusing && Date() < expirationLimit { usleep(50) }
+        expect(guardObj.isRefusing, "activity expired")
         holder.unlock()
+        expect(finished.wait(timeout: .now() + 1) == .success, "expired waiter stopped")
+        expect(holder.tryLock(), "expired waiter returned the kernel lock")
+        holder.unlock()
+        expect(sys.waitForActivities(0), "expired wait balanced")
 
         // Stalled activity & slow start recovery
         let stalledBegins = AtomicCounter()

@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "(%@ Regeln)";
 "%@ rules" = "%@ Regeln";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) Quellregeln)";
 "(pending)" = "(ausstehend)";
 "1." = "1.";
 "1h" = "1h";
 "2." = "2.";
 "7d" = "7d";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) Einträge";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "Eine Filterliste für Websites auf Serbisch, Montenegrinisch, Kroatisch und Bosnisch.";
 "A filter list with this name already exists." = "Eine Filterliste mit diesem Namen existiert bereits.";
 "A filter list with this URL already exists in wBlock." = "Eine Filterliste mit dieser URL existiert bereits in wBlock.";
@@ -340,7 +334,6 @@
 "Keep All" = "Alle behalten";
 "Keeps the app in portrait even if the device is rotated." = "Hält die App im Hochformat, auch wenn das Gerät gedreht wird.";
 "Languages: %@" = "Sprachen: %@";
-"Languages: \\(languageSummary)" = "Sprachen: \\(languageSummary)";
 "last updated %@" = "zuletzt aktualisiert %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "Zeile %d ist keine gültige Filterregel.";
@@ -366,7 +359,6 @@
 "Next" = "Weiter";
 "next" = "nächste";
 "Next: %@" = "Als Nächstes: %@";
-"Next: \\(compactStatusLine)" = "Als Nächstes: \\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "Keine erweiterten Regeln gefunden – Filter-Engine wird geleert";
 "No background run recorded" = "Kein Hintergrundlauf aufgezeichnet";
 "No Content Available" = "Kein Inhalt verfügbar";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "Einstellungen → Apps → Safari → Erweiterungen";
 "Setup Instructions" = "Einrichtungsanweisungen";
 "Show Enabled Only" = "Nur Aktivierte anzeigen";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "Vorschau (\\(formatFileSize(previewLength)) von \\(formatFileSize(script.content.count)))";
 "Site Settings" = "Website-Einstellungen";
 "Size:" = "Größe:";
 "Skipped overlapping apply request" = "Überlappende Anwenden-Anfrage übersprungen";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "Automatische Aktualisierung: %@";
 "That doesn't look like a filter list." = "Das sieht nicht nach einer Filterliste aus.";
 "That name is already used by another filter list." = "Dieser Name wird bereits von einer anderen Filterliste verwendet.";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "Das Benutzerskript \\(bypassScript.name) erfordert \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "Title is required." = "Ein Titel ist erforderlich.";
 "Too many pending tasks" = "Zu viele ausstehende Aufgaben";
 "Trace" = "Trace";
-"Trust: \\(trust.capitalized)" = "Vertrauensstufe: \\(trust.capitalized)";
 "Unable to access shared container" = "Auf den gemeinsamen Container kann nicht zugegriffen werden";
 "Unapplied Filter Changes" = "Nicht angewendete Filteränderungen";
 "Unavailable" = "Nicht verfügbar";
@@ -570,7 +559,6 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "Updating disabled sites..." = "Deaktivierte Websites werden aktualisiert...";
 "Updating…" = "Wird aktualisiert…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "URL-Muster (\\(script.matches.count))";
 "URLs" = "URLs";
 "Use existing iCloud setup?" = "Vorhandene iCloud-Konfiguration verwenden?";
 "Use iCloud Setup" = "iCloud-Konfiguration verwenden";
@@ -587,8 +575,6 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "Userstyles" = "Benutzerstile";
 "v%@" = "v%@";
 "Version %@" = "Version %@";
-"Version \\(filter.version)" = "Version \\(filter.version)";
-"Version \\(script.version)" = "Version \\(script.version)";
 "Vietnamese adblock filter list." = "Vietnamesische Adblock-Filterliste.";
 "Delete Script" = "Skript löschen";
 "Delete Style" = "Stil löschen";
@@ -602,7 +588,6 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "wBlock" = "wBlock";
 "wBlock filter update started." = "wBlock-Filteraktualisierung gestartet.";
 "wBlock will fetch and enable the script automatically." = "wBlock lädt das Skript automatisch herunter und aktiviert es.";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "Wir haben eine vorhandene wBlock-Konfiguration in iCloud (\\(remoteConfigUpdatedAtText)) gefunden. Du kannst die Einführung überspringen und stattdessen diese verwenden.";
 "Web extension %@" = "Web-Erweiterung %@";
 "Whitelist" = "Ausnahmeliste";
 "Whitelisted" = "Auf Ausnahmeliste";
@@ -1301,16 +1286,13 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "Edit Redirect" = "Weiterleitung bearbeiten";
 "No Regex Redirects" = "Keine Regex-Weiterleitungen";
 "No Matching Redirects" = "Keine passenden Weiterleitungen";
-"Applied to Safari" = "In Safari angewendet";
+"Saved" = "Gespeichert";
 "Applying to Safari…" = "Wird in Safari angewendet…";
-"Apply Now" = "Jetzt anwenden";
 "Unapplied Changes" = "Nicht angewendete Änderungen";
 "Apply pending filter and redirect changes to Safari." = "Ausstehende Filter- und Weiterleitungsänderungen in Safari anwenden.";
-"Changes apply automatically, or apply now to force a rebuild." = "Änderungen werden automatisch angewendet, oder wende sie jetzt an, um eine Neuerstellung zu erzwingen.";
 "Filtering is paused" = "Filterung ist pausiert";
 "Resume filtering to apply redirect rules in Safari." = "Setze die Filterung fort, um Weiterleitungsregeln in Safari anzuwenden.";
 "Could not save redirect rules" = "Weiterleitungsregeln konnten nicht gespeichert werden";
-"Safari Redirects" = "Safari-Weiterleitungen";
 "Safari Address Bar" = "Safari-Adressleiste";
 "Safari default" = "Safari-Standard";
 "Search Engine" = "Suchmaschine";
@@ -1349,3 +1331,26 @@ Um diese Filter wieder zu aktivieren, deaktiviere andere große Filter und wende
 "Total" = "Gesamt";
 "URL Patterns" = "URL-Muster";
 "Applies To" = "Gilt für";
+"Same Match Pattern" = "Gleiches Suchmuster";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "Diese Weiterleitungen verwenden dasselbe Suchmuster. Nur eine kann eine passende URL weiterleiten.";
+"Delete List?" = "Liste löschen?";
+"Delete Script?" = "Skript löschen?";
+"Delete Style?" = "Stil löschen?";
+"Delete \"%@\"? This removes the list and cannot be undone." = "„%@“ löschen? Dadurch wird die Liste entfernt. Dieser Vorgang kann nicht rückgängig gemacht werden.";
+"Delete \"%@\"? This removes the script and cannot be undone." = "„%@“ löschen? Dadurch wird das Skript entfernt. Dieser Vorgang kann nicht rückgängig gemacht werden.";
+"Delete \"%@\"? This removes the style and cannot be undone." = "„%@“ löschen? Dadurch wird der Stil entfernt. Dieser Vorgang kann nicht rückgängig gemacht werden.";
+"Priority" = "Priorität";
+"Priority %d" = "Priorität %d";
+"Higher numbers run first (1–999)." = "Höhere Zahlen greifen zuerst (1–999).";
+"Prefix" = "Präfix";
+"Suffix" = "Suffix";
+"Both" = "Beides";
+"Search redirect type" = "Art der Suchumleitung";
+"Default Engine" = "Standardsuchmaschine";
+"Keyword Search" = "Schlüsselwortsuche";
+"Keyword" = "Schlüsselwort";
+"Keyword (e.g. wiki)" = "Schlüsselwort (z. B. wiki)";
+"Keyword position" = "Position des Schlüsselworts";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "Leitet Suchen aus der Safari-Adressleiste um, die mit dem Schlüsselwort beginnen oder enden (z. B. wiki Suchbegriff oder Suchbegriff wiki). Schlüsselwortregeln verwenden standardmäßig Priorität 10, damit sie Vorrang vor einer allgemeinen Suchmaschinen-Umleitung haben.";
+"Pick a site to fill the keyword and search URL, or enter your own." = "Wähle eine Website aus, um Schlüsselwort und Such-URL auszufüllen, oder gib eigene Werte ein.";
+"This keyword search redirect is already added." = "Diese Schlüsselwort-Suchumleitung wurde bereits hinzugefügt.";

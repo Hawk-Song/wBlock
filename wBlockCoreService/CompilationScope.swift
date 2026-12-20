@@ -7,6 +7,13 @@ internal import WBEngine
 final class CompilationScope: @unchecked Sendable {
     @TaskLocal static var current: CompilationScope?
     let cancellation = WBEngine.Cancellation()
+    let targetCapacity: Int
+    let extraRulesBySlot: [Int: String]
+
+    init(interactive: Bool = false, extraRulesBySlot: [Int: String] = [:]) {
+        self.targetCapacity = Self.targetCapacity(interactive: interactive)
+        self.extraRulesBySlot = extraRulesBySlot
+    }
 
     func cancel() {
         cancellation.cancel()
@@ -60,6 +67,24 @@ final class CompilationScope: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return entries.count
+    }
+
+    private final class Reading<Value> {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    /// Reads external plan state (list files, file keys, carve-outs, cosmetic sites)
+    /// once per active scope so concurrent edits cannot split blockers across plans.
+    /// Does not affect `entryCount`, caches `nil` optionals, and runs directly outside a scope.
+    static func reading<Value>(_ key: String, _ read: () -> Value) -> Value {
+        guard let scope = current else { return read() }
+        scope.lock.lock()
+        defer { scope.lock.unlock() }
+        if let known = scope.auxValues[key] as? Reading<Value> { return known.value }
+        let value = read()
+        scope.auxValues[key] = Reading(value)
+        return value
     }
 
     func cachedAux<Key: Hashable, Value>(_ key: Key, _ compute: () -> Value) -> Value {

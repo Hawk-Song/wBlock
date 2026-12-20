@@ -12,8 +12,6 @@ import Foundation
 import SafariServices
 import os.log
 
-private final class ContentBlockerServiceBundleMarker {}
-
 /// ContentBlockerService provides functionality to convert AdGuard rules to Safari content blocking format
 /// and manage content blocker extensions.
 public enum ContentBlockerService {
@@ -172,7 +170,11 @@ private struct StoredTargetSourceRuleProvenance: Codable, Equatable {
     // 21: block Admiral rotating CDN domains (maptensor.com, landsizes.com) globally and extend Admiral scriptlet/modal fallbacks to wwmt.com and ABC affiliate sites (#1238).
     // 22: block CBS Admiral ad-reinsertion bootstrap/CDN (clearyoureyes.com) and disable CBS FreeWheel video ads.
     // 23: hide mobile top ad container on xnxx/xvideos.
-    public static let embeddedCompatibilityRulesVersion = "23"
+    // 24: strip Facebook Watch/Reels ad breaks and sponsored entries and close ghost_owl DOM iframe bypasses (#1264).
+    // 25: block sgalinski TYPO3 Cookie Optin (sg_cookie_optin / cookieOptin.js) when AdGuard Cookie Notices is enabled so hiding #SgCookieOptin does not leave pages inert (#1209).
+    // 26: block Admiral's rotated truescuba.com CDN, disable uBlock's broad .mp4 media redirect on tubitv.com for Safari native HLS fMP4 playback, and restore Paramount+ Google DAI compatibility rules (#1278).
+    // 27: hide Generation-NT's reserved-height GAM ad slots via native Content Blocker CSS so SFSafariViewController leaves no blank gaps (#1281).
+    public static let embeddedCompatibilityRulesVersion = "27"
     /// The engine and Safari level outputs are compiled for; see SafariVersionDetection.
     public static var compilerIdentity: String { SafariVersionDetection.compilerIdentity }
     public static var upgradeSignature: String {
@@ -240,13 +242,14 @@ topspeed.com,polygon.com,howtogeek.com,pocket-lint.com,cbr.com,thegamer.com,coll
 topspeed.com,polygon.com,howtogeek.com,pocket-lint.com,cbr.com,thegamer.com,collider.com,xda-developers.com,gamerant.com,screenrant.com,makeuseof.com,androidpolice.com,fextralife.com#$#body { overflow: auto !important; }
 topspeed.com,polygon.com,howtogeek.com,pocket-lint.com,cbr.com,thegamer.com,collider.com,xda-developers.com,gamerant.com,screenrant.com,makeuseof.com,androidpolice.com,fextralife.com#%#//scriptlet('prevent-fetch', 'adsbygoogle.js')
 
-! Admiral anti-adblock compatibility (#1197, #1238)
+! Admiral anti-adblock compatibility (#1197, #1238, #1278)
 ! uBO Privacy blocks Admiral's rotating CDN domains with header=/ipaddress=,
 ! which Safari Content Blocker cannot express, and EasyPrivacy's aeld/nostif
 ! patterns break when Admiral rotates minified variable names.
 ||landsizes.com^$script,3p
 ||maptensor.com^$script,3p
 ||clearyoureyes.com^$3p
+||truescuba.com^$3p
 ||cbs.com/xhr/admiral/
 ||succeedscene.com^$script,important,domain=foxnews.com|foxbusiness.com|wwmt.com|wzzm13.com|abcnews4.com|abc6onyourside.com|abc7amarillo.com|abc3340.com|abc45.com|abc10.com
 foxnews.com,foxbusiness.com,wwmt.com,wzzm13.com,abcnews4.com,abc6onyourside.com,abc7amarillo.com,abc3340.com,abc45.com,abc10.com##+js(acis, setTimeout, adblockerDisabled)
@@ -259,6 +262,25 @@ foxnews.com,foxbusiness.com##body > div:not(#wrapper):has(button:has-text(/Allow
 ||v.fwmrm.net/ad/$domain=cbs.com
 cbs.com##+js(json-prune, freeWheelAds)
 
+! Tubi uses native HLS fMP4 (.mp4) as media in Safari, unlike Chromium's fetch/MSE path (#1278).
+! Cancel uBlock's broad .mp4 media redirect on tubitv.com so movie segments are not replaced with noopmp3.
+.mp4$media,redirect=noopmp3-0.1s,domain=tubitv.com,badfilter
+@@.mp4$redirect,domain=tubitv.com
+@@||tubi.video^$media,domain=tubitv.com
+@@||cdn.adrise.tv/js/ads.js$domain=tubitv.com
+tubitv.com#%#//scriptlet('prevent-fetch', 'adrise.tv/js/ads.js')
+
+! Paramount+ Google DAI playback compatibility (from AdGuard Base for wBlock 4.0's uBO/EasyList defaults, #1278).
+@@||imasdk.googleapis.com/js/sdkloader/ima3_dai.js$domain=cbs.com|paramountplus.com|history.com
+@@||imasdk.googleapis.com/js/sdkloader/ima3.js$domain=paramountplus.com|tubitv.com
+@@||pubads.g.doubleclick.net/ondemand/*/content/*/vid/*/streams$domain=cbs.com|paramountplus.com|history.com
+@@||pubads.g.doubleclick.net/ondemand/hls/$domain=cbs.com|paramountplus.com|history.com
+||pubads.g.doubleclick.net/ondemand/*/content/*/vid/*/streams/*/time-events.json$important,domain=cbs.com|paramountplus.com|history.com
+@@||ad.doubleclick.net/ddm/ad/$image,domain=paramountplus.com
+@@||adservice.google.*/adsid/integrator.js$domain=paramountplus.com
+@@||sparrow.paramountplus.com/streamer/$xhr,1p
+paramountplus.com#%#//scriptlet('xml-prune', 'Period[id*="-roll-"][id*="-ad-"]', '', '/pubads\\.g\\.doubleclick\\.net\\/ondemand\\/.*\\/content\\/.*\\/vid\\/.*\\/streams\\/.*\\/manifest\\.mpd|pubads\\.g\\.doubleclick\\.net\\/ondemand\\/hls\\/.*\\.m3u8|dai\\.google\\.com\\/ondemand\\/dash\\/content\\/.*\\/manifest\\.mpd/')
+
 ! Pornhub mobile: the page pads #mobileContainer while the top ad slot exists,
 ! so hiding the slot leaves an empty block. Removing it drops the padding.
 pornhub.*###mobileContainer > .noBottom:has(> .adsbytrafficjunky):remove()
@@ -268,6 +290,11 @@ pornhub.*##div:has(> ins.adsbytrafficjunky)
 ! XVideos / XNXX mobile top ad container (not covered by upstream default lists)
 xnxx.*,xvideos.*###content-ad-top-zone-contener
 xnxx.*,xvideos.*###content-ad-top-zone
+
+! Generation-NT reserves 250px min-height on inline GAM ad slots before gpt.js loads (#1281).
+! Collapse them with native Content Blocker CSS so SFSafariViewController (no Web Extension GPT shim) leaves no blank gaps.
+generation-nt.com##div.pub
+generation-nt.com##div[id^="gam-"]
 
 ! NameMC Ad-Shield/Network N compatibility
 ||html-load.com^$script,domain=namemc.com
@@ -470,7 +497,48 @@ m.youtube.com,music.youtube.com,tv.youtube.com,www.youtube.com,youtubekids.com,y
 m.youtube.com,music.youtube.com,tv.youtube.com,www.youtube.com,youtubekids.com,youtube-nocookie.com#%#//scriptlet('set-constant', 'playerResponse.adSlots', 'undefined')
 m.youtube.com#%#//scriptlet('trusted-youtube-player-request')
 www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
+
+! Facebook Watch / Reels in-stream ad breaks, sponsored entries, and ghost_owl DOM bypass (#1264)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-edit, ..instream_video_ad_breaks_comet, matches, instream_video_ad_breaks_comet)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-xhr-response, ..instream_video_ad_breaks_comet, propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-fetch-response, ..instream_video_ad_breaks_comet, propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-prune-xhr-response, data.viewer.instream_video_ads data.scrubber, , propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-prune-fetch-response, data.viewer.instream_video_ads data.scrubber, , propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-edit, ..node[?.*.__typename=="SposnoredDaat"], matches, SposnoredDaat)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-xhr-response, ..node[?.*.__typename=="SposnoredDaat"], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-fetch-response, ..node[?.*.__typename=="SposnoredDaat"], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-edit, ..feed_unit[?.sponsored_data.ad_id], matches, sponsored_data)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-xhr-response, ..feed_unit[?.sponsored_data.ad_id], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-fetch-response, ..feed_unit[?.sponsored_data.ad_id], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(json-edit, ..node[?.sponsored_data.ad_id], matches, sponsored_data)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-xhr-response, ..node[?.sponsored_data.ad_id], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(jsonl-edit-fetch-response, ..node[?.sponsored_data.ad_id], propsToMatch, /graphql)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, Node.prototype.appendChild, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, Element.prototype.replaceWith, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, Element.prototype.replaceChildren, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, Node.prototype.replaceChild, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, CharacterData.prototype.replaceWith, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
+web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass, Range.prototype.insertNode, JSON.parse Function.prototype.toString Object.getOwnPropertyDescriptor XMLHttpRequest.prototype)
 """
+
+    /// Compatibility rules appended when AdGuard Cookie Notices is enabled.
+    /// sgalinski TYPO3 Cookie Optin (`sg_cookie_optin`) marks every `body > *`
+    /// sibling `inert` while its modal is open, so AdGuard Cookie Notices'
+    /// generic `###SgCookieOptin` hide leaves sites like `kstw.de` unclickable
+    /// unless `cookieOptin.js` is blocked before it runs (#1209).
+    static let cookieNoticesCompatibilityRules = """
+! sgalinski TYPO3 Cookie Optin (sg_cookie_optin) modal inert-lock fix (#1209)
+/fileadmin/sg_cookie_optin/$script
+/cookieOptin.js$script
+"""
+
+    static func includesCookieNoticesCompatibility(in filters: [FilterList]) -> Bool {
+        filters.contains { filter in
+            filter.name == "AdGuard Cookie Notices"
+                || filter.url.absoluteString.contains("/filters/18.txt")
+                || filter.url.absoluteString.contains("/filters/18_optimized.txt")
+        }
+    }
 
     private static let compatibilityRulesFingerprintHex: String = DigestSupport.sha256Hex(
         "\(embeddedCompatibilityRulesVersion)\n\(embeddedCompatibilityRules)"
@@ -525,6 +593,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         public static let cancelled = "Reload was cancelled"
         public static let invalidArguments = "Invalid reload request"
         public static let disabledInSafari = "Extension is turned off in Safari"
+        public static let pausedDuringResume = "Blocking was paused while reloading"
     }
 
     private actor ReloadCoordinator {
@@ -646,7 +715,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         let runtimeRuleCount: Int
     }
 
-    private static let publishedOutputStateSchema = 2
+    private static let publishedOutputStateSchema = 3
     private static let publishedOutputStateFileSuffix = ".published-state.json"
 
     static func cachedAppliedMetrics(
@@ -657,12 +726,15 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
               state.schema == publishedOutputStateSchema,
               state.compilerIdentity == SafariVersionDetection.compilerIdentity,
               let outputStamp = FileStamp.capture(at: containerURL.appendingPathComponent(targetRulesFilename)),
-              state.outputIdentity == outputStamp
+              state.outputIdentity.matchesContent(of: outputStamp)
         else { return nil }
         let advancedURL = containerURL.appendingPathComponent(
             ContentBlockerIncrementalCache.baseAdvancedRulesFilename(for: targetRulesFilename)
         )
-        guard state.advancedIdentity == FileStamp.capture(at: advancedURL) else { return nil }
+        let currentAdvanced = FileStamp.capture(at: advancedURL)
+        guard (state.advancedIdentity == nil && currentAdvanced == nil)
+            || (state.advancedIdentity != nil && currentAdvanced != nil && state.advancedIdentity!.matchesContent(of: currentAdvanced!))
+        else { return nil }
         return (state.elementHidingCount, state.jsonBytes, state.runtimeRuleCount)
     }
 
@@ -719,7 +791,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
             guard let baseIdentity = FileStamp.capture(at: baseURL),
                   expectedBaseIdentity.map({ baseIdentity.matchesContent(of: $0) }) ?? true,
                   let outputIdentity = FileStamp.capture(at: outputURL),
-                  expectedOutputIdentity == nil || expectedOutputIdentity == outputIdentity
+                  expectedOutputIdentity.map({ outputIdentity.matchesContent(of: $0) }) ?? true
             else {
                 try? FileManager.default.removeItem(at: stateURL)
                 return
@@ -1031,7 +1103,8 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         identifier: String,
         targetRulesFilename: String,
         groupIdentifier: String,
-        maxRetries: Int = 5
+        maxRetries: Int = 5,
+        failIfPaused: Bool = false
     ) async -> ReloadAttemptResult {
         let gatedResult = await reloadCoordinator.withGate(key: identifier) {
             let streak = ContentBlockerReloadPolicy.failureStreak(identifier: identifier, groupIdentifier: groupIdentifier)
@@ -1048,7 +1121,8 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
                 identifier: identifier,
                 targetRulesFilename: targetRulesFilename,
                 groupIdentifier: groupIdentifier,
-                maxRetries: maxRetries
+                maxRetries: maxRetries,
+                failIfPaused: failIfPaused
             )
             ContentBlockerReloadPolicy.record(
                 identifier: identifier, groupIdentifier: groupIdentifier, success: result.success,
@@ -1115,7 +1189,8 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         identifier: String,
         targetRulesFilename: String,
         groupIdentifier: String,
-        maxRetries: Int
+        maxRetries: Int,
+        failIfPaused: Bool = false
     ) async -> ReloadAttemptResult {
         let startTime = Date()
         let elapsedMs = { Int(Date().timeIntervalSince(startTime) * 1000) }
@@ -1300,7 +1375,21 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
                 expectedContext: snapshot.context,
                 groupIdentifier: groupIdentifier
             ) {
-            case .some(.written), .some(.paused):
+            case .some(.written):
+                return ReloadAttemptResult(
+                    success: true,
+                    attempts: totalAttempts,
+                    durationMs: elapsedMs()
+                )
+            case .some(.paused):
+                if failIfPaused {
+                    return ReloadAttemptResult(
+                        success: false,
+                        attempts: totalAttempts,
+                        durationMs: elapsedMs(),
+                        failureReason: ReloadFailureReason.pausedDuringResume
+                    )
+                }
                 return ReloadAttemptResult(
                     success: true,
                     attempts: totalAttempts,
@@ -1700,65 +1789,36 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     ///                      the file will be saved.
     /// - Returns: The rule count and whether the shared output bytes changed.
     public static func saveContentBlockerIfChanged(
-        jsonRules data: Data,
-        groupIdentifier: String,
-        targetRulesFilename: String,
-        containerURL explicitContainerURL: URL? = nil,
-        knownRuleCount: Int? = nil,
-        sharingBlocksWith siblingFilename: String? = nil
+        jsonRules data: Data, groupIdentifier: String, targetRulesFilename: String,
+        containerURL explicitContainerURL: URL? = nil, knownRuleCount: Int? = nil, sharingBlocksWith siblingFilename: String? = nil
     ) throws -> ContentBlockerSaveResult {
         try saveContentBlockerIfChangedWithIdentity(
-            jsonRules: data,
-            groupIdentifier: groupIdentifier,
-            targetRulesFilename: targetRulesFilename,
-            containerURL: explicitContainerURL,
-            knownRuleCount: knownRuleCount,
-            sharingBlocksWith: siblingFilename
+            jsonRules: data, groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename,
+            containerURL: explicitContainerURL, knownRuleCount: knownRuleCount, sharingBlocksWith: siblingFilename
         ).result
     }
 
     private static func saveContentBlockerIfChangedWithIdentity(
-        jsonRules data: Data,
-        groupIdentifier: String,
-        targetRulesFilename: String,
-        containerURL explicitContainerURL: URL? = nil,
-        knownRuleCount: Int? = nil,
-        sharingBlocksWith siblingFilename: String? = nil,
-        knownSharedPrefix: Int? = nil,
-        expectedSiblingStamp: FileStamp? = nil,
-        computeDigest: Bool = false
+        jsonRules data: Data, groupIdentifier: String, targetRulesFilename: String,
+        containerURL explicitContainerURL: URL? = nil, knownRuleCount: Int? = nil, sharingBlocksWith siblingFilename: String? = nil,
+        knownSharedPrefix: Int? = nil, expectedSiblingStamp: FileStamp? = nil, computeDigest: Bool = false
     ) throws -> (result: ContentBlockerSaveResult, outputIdentity: FileStamp?, outputDigest: String?) {
         os_log(.info, "Saving pre-formatted JSON content blocker rules to %@", targetRulesFilename)
         #if os(iOS)
         try validateContentBlockerSize(data.count)
         #endif
-        // Callers that built the array pass its count; parsing a 20 MB array
-        // again just to count it was a large share of each compile.
-        guard let ruleCount = knownRuleCount ?? ContentBlockerRuleArray.count(data) else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-
-        guard let appGroupURL = explicitContainerURL ?? FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupIdentifier
-        ) else {
+        guard let ruleCount = knownRuleCount ?? ContentBlockerRuleArray.count(data) else { throw CocoaError(.fileReadCorruptFile) }
+        guard let appGroupURL = explicitContainerURL ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupIdentifier) else {
             throw CocoaError(.fileNoSuchFile)
         }
-
         let sharedFileURL = appGroupURL.appendingPathComponent(targetRulesFilename)
-        // Compare before locking; under the lock only confirm the compared file is still current.
         let unchangedIdentity = mapOutput(sharedFileURL).flatMap { $0.data == data ? $0.identity : nil }
-        let (outputChanged, savedIdentity) = try withContentBlockerOutputLock(
-            at: appGroupURL,
-            targetRulesFilename: targetRulesFilename
-        ) { () -> (Bool, FileStamp?) in
+        let (outputChanged, savedIdentity) = try withContentBlockerOutputLock(at: appGroupURL, targetRulesFilename: targetRulesFilename) { () -> (Bool, FileStamp?) in
             let outputChanged = unchangedIdentity == nil || FileStamp.capture(at: sharedFileURL) != unchangedIdentity
             if outputChanged {
                 try FilterArtifactStorage.write(
-                    data,
-                    to: sharedFileURL,
-                    sharingBlocksWith: siblingFilename.map { appGroupURL.appendingPathComponent($0) },
-                    knownSharedPrefix: knownSharedPrefix,
-                    expectedSiblingStamp: expectedSiblingStamp
+                    data, to: sharedFileURL, sharingBlocksWith: siblingFilename.map { appGroupURL.appendingPathComponent($0) },
+                    knownSharedPrefix: knownSharedPrefix, expectedSiblingStamp: expectedSiblingStamp
                 )
                 os_log(.info, "Successfully saved rules to %@", sharedFileURL.path)
             } else {
@@ -1766,86 +1826,42 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
             }
             return (outputChanged, FileStamp.capture(at: sharedFileURL))
         }
-        let digest: String? = computeDigest
-            ? try ContentBlockerChunkedHasher.hexDigest(for: data, isCancelled: { Task.isCancelled })
-            : nil
+        let digest = computeDigest ? try ContentBlockerChunkedHasher.hexDigest(for: data, isCancelled: { Task.isCancelled }) : nil
         return (ContentBlockerSaveResult(ruleCount: ruleCount, outputChanged: outputChanged), savedIdentity, digest)
     }
 
     public static func finalizeAndSaveContentBlockerIfWithinLimit(
-        baseJSON: Data,
-        disabledSites: [String],
-        knownBaseCount: Int? = nil,
-        ruleLimit: Int = safariContentBlockerRuleLimit,
-        groupIdentifier: String,
-        targetRulesFilename: String,
-        containerURL: URL? = nil,
-        isCancelled: (() -> Bool)? = nil
+        baseJSON: Data, disabledSites: [String], knownBaseCount: Int? = nil, ruleLimit: Int = safariContentBlockerRuleLimit,
+        groupIdentifier: String, targetRulesFilename: String, containerURL: URL? = nil, isCancelled: (() -> Bool)? = nil
     ) throws -> (ruleCount: Int, truncatedRuleCount: Int, outputChanged: Bool) {
-        let finalized = try finalizeAndSaveContentBlockerResult(
-            baseJSON: baseJSON,
-            disabledSites: disabledSites,
-            knownBaseCount: knownBaseCount,
-            ruleLimit: ruleLimit,
-            groupIdentifier: groupIdentifier,
-            targetRulesFilename: targetRulesFilename,
-            containerURL: containerURL,
-            isCancelled: isCancelled
+        let f = try finalizeAndSaveContentBlockerResult(
+            baseJSON: baseJSON, disabledSites: disabledSites, knownBaseCount: knownBaseCount, ruleLimit: ruleLimit,
+            groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename, containerURL: containerURL, isCancelled: isCancelled
         )
-        return (finalized.ruleCount, finalized.truncatedRuleCount, finalized.outputChanged)
+        return (f.ruleCount, f.truncatedRuleCount, f.outputChanged)
     }
 
     private static func finalizeAndSaveContentBlockerResult(
-        baseJSON: Data,
-        disabledSites: [String],
-        cosmeticDisabledSites: [String] = [],
-        knownBaseCount: Int? = nil,
-        ruleLimit: Int = safariContentBlockerRuleLimit,
-        groupIdentifier: String,
-        targetRulesFilename: String,
-        containerURL: URL? = nil,
-        expectedBaseStamp: FileStamp? = nil,
-        isCancelled: (() -> Bool)? = nil,
-        computeDigest: Bool = false
+        baseJSON: Data, disabledSites: [String], cosmeticDisabledSites: [String] = [], knownBaseCount: Int? = nil,
+        ruleLimit: Int = safariContentBlockerRuleLimit, groupIdentifier: String, targetRulesFilename: String,
+        containerURL: URL? = nil, expectedBaseStamp: FileStamp? = nil, isCancelled: (() -> Bool)? = nil, computeDigest: Bool = false
     ) throws -> (ruleCount: Int, truncatedRuleCount: Int, outputChanged: Bool, outputIdentity: FileStamp?, outputDigest: String?, jsonBytes: Int) {
         if Task.isCancelled || isCancelled?() == true { throw CancellationError() }
         let finalized = finalizeContentBlockerJSONWithPrefix(
-            baseJSON: baseJSON,
-            disabledSites: disabledSites,
-            cosmeticDisabledSites: cosmeticDisabledSites,
-            knownBaseCount: knownBaseCount,
-            ruleLimit: ruleLimit
+            baseJSON: baseJSON, disabledSites: disabledSites, cosmeticDisabledSites: cosmeticDisabledSites,
+            knownBaseCount: knownBaseCount, ruleLimit: ruleLimit
         )
         guard finalized.truncatedRuleCount == 0 else {
-            return (
-                ruleCount: finalized.ruleCount,
-                truncatedRuleCount: finalized.truncatedRuleCount,
-                outputChanged: false,
-                outputIdentity: nil,
-                outputDigest: nil,
-                jsonBytes: finalized.json.count
-            )
+            return (finalized.ruleCount, finalized.truncatedRuleCount, false, nil, nil, finalized.json.count)
         }
         if Task.isCancelled || isCancelled?() == true { throw CancellationError() }
         let saved = try saveContentBlockerIfChangedWithIdentity(
-            jsonRules: finalized.json,
-            groupIdentifier: groupIdentifier,
-            targetRulesFilename: targetRulesFilename,
-            containerURL: containerURL,
-            knownRuleCount: finalized.ruleCount,
+            jsonRules: finalized.json, groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename,
+            containerURL: containerURL, knownRuleCount: finalized.ruleCount,
             sharingBlocksWith: ContentBlockerIncrementalCache.baseRulesFilename(for: targetRulesFilename),
-            knownSharedPrefix: finalized.sharedPrefixLength,
-            expectedSiblingStamp: expectedBaseStamp,
-            computeDigest: computeDigest
+            knownSharedPrefix: finalized.sharedPrefixLength, expectedSiblingStamp: expectedBaseStamp, computeDigest: computeDigest
         )
-        return (
-            ruleCount: finalized.ruleCount,
-            truncatedRuleCount: 0,
-            outputChanged: saved.result.outputChanged,
-            outputIdentity: saved.outputIdentity,
-            outputDigest: saved.outputDigest,
-            jsonBytes: finalized.json.count
-        )
+        return (finalized.ruleCount, 0, saved.result.outputChanged, saved.outputIdentity, saved.outputDigest, finalized.json.count)
     }
 
     private static func targetSourceRuleProvenanceFilename(for targetRulesFilename: String) -> String {
@@ -1895,11 +1911,33 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         )
     }
 
+    private static let incompleteRebuildMarkerFilename = ".content-blocker-rebuild-incomplete"
+
+    static func hasIncompleteRebuild(groupIdentifier: String, containerURL explicitContainerURL: URL? = nil) -> Bool {
+        guard let dir = explicitContainerURL ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupIdentifier) else { return false }
+        return FileManager.default.fileExists(atPath: dir.appendingPathComponent(incompleteRebuildMarkerFilename).path)
+    }
+
+    static func setIncompleteRebuild(_ incomplete: Bool, groupIdentifier: String, containerURL explicitContainerURL: URL? = nil) {
+        guard let dir = explicitContainerURL ?? FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupIdentifier) else { return }
+        let url = dir.appendingPathComponent(incompleteRebuildMarkerFilename)
+        if incomplete {
+            FileManager.default.createFile(atPath: url.path, contents: Data())
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private static func memoizedRedirectCarveOuts(containerURL: URL) -> String {
-        let key = "wbe-carveouts|\(containerURL.path)"
-        return CompilationScope.current?.cachedAux(key) {
+        CompilationScope.reading("wbe-carveouts|\(containerURL.path)") {
             RemoveParamDNRRuleGenerator.savedRedirectCarveOuts(containerURL: containerURL)
-        } ?? RemoveParamDNRRuleGenerator.savedRedirectCarveOuts(containerURL: containerURL)
+        }
+    }
+
+    private static func plannedCosmeticSites(groupIdentifier: String) -> CosmeticFilteringPreference.Sites {
+        CompilationScope.reading("cosmetic-sites|\(groupIdentifier)") {
+            CosmeticFilteringPreference.effectiveSites(groupIdentifier: groupIdentifier)
+        }
     }
 
     /// Compiles rules for a specific content blocker target or reuses cached compilation results if available.
@@ -1933,7 +1971,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         let orderedSelectedFilters = ContentBlockerMappingService.orderedForCompilation(orderedSelectedFilters)
         let filters = ContentBlockerIncrementalCache.canonicalFilterOrder(filters)
         let rulesFilename = targetInfo.rulesFilename
-        let cosmeticSites = CosmeticFilteringPreference.effectiveSites(groupIdentifier: groupIdentifier)
+        let cosmeticSites = plannedCosmeticSites(groupIdentifier: groupIdentifier)
         // Every selected list can change cross-slot ownership or exception
         // context, even without affinity. Include all of them in cache identity.
         let assignedIDs = Set(filters.map(\.id))
@@ -2082,11 +2120,16 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
             try validateContentBlockerSize(finalized.json.count)
             #endif
             if Task.isCancelled || isCancelled?() == true { throw CancellationError() }
-            // Write base.json BEFORE rules.json so rules.json clones directly from the
-            // freshly written base.json in O(1) using knownSharedPrefix (no 19 MB mmap+memcmp).
+            // Invalidate old fingerprints and input signature before replacing base.json so an
+            // interrupted save can never leave the new base paired with the previous signature.
             let packFingerprintFilename = Self.packFingerprintFilename(for: rulesFilename)
             try? FileManager.default.removeItem(at: containerURL.appendingPathComponent(fingerprintFilename))
             try? FileManager.default.removeItem(at: containerURL.appendingPathComponent(packFingerprintFilename))
+            ContentBlockerIncrementalCache.removeInputSignature(
+                targetRulesFilename: rulesFilename,
+                groupIdentifier: groupIdentifier,
+                containerURL: containerURL
+            )
             let savedBase = try saveContentBlockerIfChangedWithIdentity(
                 jsonRules: baseJSON,
                 groupIdentifier: groupIdentifier,
@@ -2183,34 +2226,20 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     ///   - disabledSites: Sites where wBlock is disabled (ignore rules are injected for these).
     /// - Returns: A tuple containing the number of Safari content blocker rules and advanced rules text
     public static func fastUpdateDisabledSites(
-        groupIdentifier: String,
-        targetRulesFilename: String,
-        disabledSites: [String],
-        containerURL: URL? = nil
+        groupIdentifier: String, targetRulesFilename: String, disabledSites: [String],
+        containerURL: URL? = nil, includeAdvancedRules: Bool = true
     ) throws -> (safariRulesCount: Int, advancedRulesText: String?) {
-        let result = try fastUpdateDisabledSitesWithOutputChange(
-            groupIdentifier: groupIdentifier,
-            targetRulesFilename: targetRulesFilename,
-            disabledSites: disabledSites,
-            containerURL: containerURL,
-            allowTruncation: false
+        let r = try fastUpdateDisabledSitesWithOutputChange(
+            groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename, disabledSites: disabledSites,
+            containerURL: containerURL, allowTruncation: false, includeAdvancedRules: includeAdvancedRules
         )
-        return (
-            safariRulesCount: result.safariRulesCount,
-            advancedRulesText: result.advancedRulesText
-        )
+        return (r.safariRulesCount, r.advancedRulesText)
     }
 
-    private static func loadCachedAdvancedRulesText(
-        targetRulesFilename: String,
-        containerURL: URL
-    ) throws -> String? {
-        let advancedURL = containerURL.appendingPathComponent(
-            ContentBlockerIncrementalCache.baseAdvancedRulesFilename(for: targetRulesFilename)
-        )
-        let advancedRulesText = try String(contentsOf: advancedURL, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return advancedRulesText.isEmpty ? nil : advancedRulesText
+    private static func loadCachedAdvancedRulesText(targetRulesFilename: String, containerURL: URL) throws -> String? {
+        let url = containerURL.appendingPathComponent(ContentBlockerIncrementalCache.baseAdvancedRulesFilename(for: targetRulesFilename))
+        let text = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     static func fastUpdateDisabledSitesWithOutputChange(
@@ -2219,7 +2248,8 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         disabledSites: [String],
         cosmeticDisabledSites: [String]? = nil,
         containerURL explicitContainerURL: URL? = nil,
-        allowTruncation: Bool = false
+        allowTruncation: Bool = false,
+        includeAdvancedRules: Bool = true
     ) throws -> (safariRulesCount: Int, truncatedRuleCount: Int, advancedRulesText: String?, outputChanged: Bool) {
         let sitesToUse = disabledSites
         let cosmeticSitesToUse = cosmeticDisabledSites
@@ -2253,29 +2283,34 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         let sitesDigest = disabledSitesDigest(sitesToUse, cosmeticDisabledSites: cosmeticSitesToUse)
         let currentBaseIdentity = FileStamp.capture(at: baseURL)
         let publishedState = loadPublishedOutputState(targetRulesFilename: targetRulesFilename, containerURL: containerURL)
-        let hasVerifiedBaseState = publishedState.map {
-            $0.schema == publishedOutputStateSchema
-                && $0.compilerIdentity == SafariVersionDetection.compilerIdentity
-                && $0.baseRuleCount == baseCount
-                && currentBaseIdentity != nil
-                && $0.baseIdentity == currentBaseIdentity
+        let hasVerifiedBaseState = publishedState.map { state in
+            state.schema == publishedOutputStateSchema
+                && state.compilerIdentity == SafariVersionDetection.compilerIdentity
+                && state.baseRuleCount == baseCount
+                && currentBaseIdentity.map { state.baseIdentity.matchesContent(of: $0) } == true
         } ?? false
         if let publishedState,
            hasVerifiedBaseState,
            publishedState.ruleLimit == safariContentBlockerRuleLimit,
            publishedState.disabledSitesDigest == sitesDigest,
            let currentOutputIdentity = FileStamp.capture(at: outputURL),
-           publishedState.outputIdentity == currentOutputIdentity {
-            let advancedRulesText = try loadCachedAdvancedRulesText(
-                targetRulesFilename: targetRulesFilename,
-                containerURL: containerURL
-            )
-            return (
-                safariRulesCount: publishedState.finalRuleCount,
-                truncatedRuleCount: 0,
-                advancedRulesText: advancedRulesText,
-                outputChanged: false
-            )
+           publishedState.outputIdentity.matchesContent(of: currentOutputIdentity) {
+            let advancedRulesText = includeAdvancedRules
+                ? try loadCachedAdvancedRulesText(targetRulesFilename: targetRulesFilename, containerURL: containerURL)
+                : nil
+            return (publishedState.finalRuleCount, 0, advancedRulesText, false)
+        }
+
+        let advancedURL = containerURL.appendingPathComponent(ContentBlockerIncrementalCache.baseAdvancedRulesFilename(for: targetRulesFilename))
+        func resolveAdvancedRulesAndCount() throws -> (text: String?, runtimeRuleCount: Int) {
+            let curAdv = FileStamp.capture(at: advancedURL)
+            let advMatches = (publishedState?.advancedIdentity == nil && curAdv == nil)
+                || (publishedState?.advancedIdentity != nil && curAdv != nil && publishedState!.advancedIdentity!.matchesContent(of: curAdv!))
+            let cachedCount = (publishedState?.schema == publishedOutputStateSchema && advMatches)
+                ? publishedState?.runtimeRuleCount : nil
+            if !includeAdvancedRules, let cachedCount { return (nil, cachedCount) }
+            let text = try loadCachedAdvancedRulesText(targetRulesFilename: targetRulesFilename, containerURL: containerURL)
+            return (includeAdvancedRules ? text : nil, cachedCount ?? RuleText.nonEmptyLineCount(in: text ?? ""))
         }
 
         // Preferred path: use cached base JSON (no ignore rules) + cheap string injection.
@@ -2293,87 +2328,48 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
             }
         }
 
-        let inertBytes = Data(inertContentBlockerRulesJSON.utf8)
-        if baseCount == inertContentBlockerRuleCount && baseJSON.count == inertBytes.count && baseJSON == inertBytes {
-            let saved = try saveContentBlockerIfChangedWithIdentity(
-                jsonRules: inertBytes,
-                groupIdentifier: groupIdentifier,
-                targetRulesFilename: targetRulesFilename,
-                containerURL: containerURL,
-                knownRuleCount: inertContentBlockerRuleCount,
-                sharingBlocksWith: ContentBlockerIncrementalCache.baseRulesFilename(for: targetRulesFilename),
-                knownSharedPrefix: inertBytes.count,
-                expectedSiblingStamp: mappedBaseIdentity,
-                computeDigest: true
-            )
-            let advancedRulesText = try loadCachedAdvancedRulesText(
-                targetRulesFilename: targetRulesFilename,
-                containerURL: containerURL
-            )
-            if let outputDigest = saved.outputDigest {
-                savePublishedOutputState(
-                    targetRulesFilename: targetRulesFilename,
-                    containerURL: containerURL,
-                    baseURL: baseURL,
-                    outputURL: outputURL,
-                    expectedBaseIdentity: mappedBaseIdentity,
-                    expectedOutputIdentity: saved.outputIdentity,
-                    disabledSitesDigest: sitesDigest,
-                    baseRuleCount: baseCount,
-                    finalRuleCount: 0,
-                    outputDigest: outputDigest,
-                    elementHidingCount: 0,
-                    jsonBytes: inertBytes.count,
-                    runtimeRuleCount: RuleText.nonEmptyLineCount(in: advancedRulesText ?? "")
-                )
-            }
-            return (
-                safariRulesCount: 0,
-                truncatedRuleCount: 0,
-                advancedRulesText: advancedRulesText,
-                outputChanged: saved.result.outputChanged
+        func publishState(outputIdentity: FileStamp?, finalRuleCount: Int, outputDigest: String, elementHidingCount: Int, jsonBytes: Int, runtimeRuleCount: Int) {
+            savePublishedOutputState(
+                targetRulesFilename: targetRulesFilename, containerURL: containerURL, baseURL: baseURL, outputURL: outputURL,
+                expectedBaseIdentity: mappedBaseIdentity, expectedOutputIdentity: outputIdentity, disabledSitesDigest: sitesDigest,
+                baseRuleCount: baseCount, finalRuleCount: finalRuleCount, outputDigest: outputDigest,
+                elementHidingCount: elementHidingCount, jsonBytes: jsonBytes, runtimeRuleCount: runtimeRuleCount
             )
         }
 
+        let inertBytes = Data(inertContentBlockerRulesJSON.utf8)
+        if baseCount == inertContentBlockerRuleCount && baseJSON.count == inertBytes.count && baseJSON == inertBytes {
+            let saved = try saveContentBlockerIfChangedWithIdentity(
+                jsonRules: inertBytes, groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename,
+                containerURL: containerURL, knownRuleCount: inertContentBlockerRuleCount,
+                sharingBlocksWith: baseFilename, knownSharedPrefix: inertBytes.count,
+                expectedSiblingStamp: mappedBaseIdentity, computeDigest: true
+            )
+            let resolvedAdvanced = try resolveAdvancedRulesAndCount()
+            if let outputDigest = saved.outputDigest {
+                publishState(outputIdentity: saved.outputIdentity, finalRuleCount: 0, outputDigest: outputDigest,
+                             elementHidingCount: 0, jsonBytes: inertBytes.count, runtimeRuleCount: resolvedAdvanced.runtimeRuleCount)
+            }
+            return (0, 0, resolvedAdvanced.text, saved.result.outputChanged)
+        }
+
         let finalized = try finalizeAndSaveContentBlockerResult(
-            baseJSON: baseJSON,
-            disabledSites: sitesToUse,
-            cosmeticDisabledSites: cosmeticSitesToUse,
-            knownBaseCount: baseCount,
-            groupIdentifier: groupIdentifier,
-            targetRulesFilename: targetRulesFilename,
-            containerURL: containerURL,
-            expectedBaseStamp: mappedBaseIdentity,
-            computeDigest: true
+            baseJSON: baseJSON, disabledSites: sitesToUse, cosmeticDisabledSites: cosmeticSitesToUse,
+            knownBaseCount: baseCount, groupIdentifier: groupIdentifier, targetRulesFilename: targetRulesFilename,
+            containerURL: containerURL, expectedBaseStamp: mappedBaseIdentity, computeDigest: true
         )
         if finalized.truncatedRuleCount > 0 && !allowTruncation {
             throw CocoaError(.fileReadCorruptFile)
         }
 
-        let advancedRulesText = try loadCachedAdvancedRulesText(
-            targetRulesFilename: targetRulesFilename,
-            containerURL: containerURL
-        )
+        let resolvedAdvanced = try resolveAdvancedRulesAndCount()
         let finalRuleCount = finalized.ruleCount
         if finalized.truncatedRuleCount == 0, let outputDigest = finalized.outputDigest {
             let elementHidingCount = hasVerifiedBaseState
                 ? publishedState!.elementHidingCount
                 : RuleText.count(of: "\"css-display-none\"", in: baseJSON)
-            savePublishedOutputState(
-                targetRulesFilename: targetRulesFilename,
-                containerURL: containerURL,
-                baseURL: baseURL,
-                outputURL: outputURL,
-                expectedBaseIdentity: mappedBaseIdentity,
-                expectedOutputIdentity: finalized.outputIdentity,
-                disabledSitesDigest: sitesDigest,
-                baseRuleCount: baseCount,
-                finalRuleCount: finalRuleCount,
-                outputDigest: outputDigest,
-                elementHidingCount: elementHidingCount,
-                jsonBytes: finalized.jsonBytes,
-                runtimeRuleCount: RuleText.nonEmptyLineCount(in: advancedRulesText ?? "")
-            )
+            publishState(outputIdentity: finalized.outputIdentity, finalRuleCount: finalRuleCount, outputDigest: outputDigest,
+                         elementHidingCount: elementHidingCount, jsonBytes: finalized.jsonBytes, runtimeRuleCount: resolvedAdvanced.runtimeRuleCount)
         } else {
             try? FileManager.default.removeItem(
                 at: publishedOutputStateURL(targetRulesFilename: targetRulesFilename, containerURL: containerURL)
@@ -2381,12 +2377,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         }
 
         os_log(.info, "Fast updated %@ with %d rules for %d disabled sites", targetRulesFilename, finalRuleCount, sitesToUse.count)
-        return (
-            safariRulesCount: finalRuleCount,
-            truncatedRuleCount: finalized.truncatedRuleCount,
-            advancedRulesText: advancedRulesText,
-            outputChanged: finalized.outputChanged
-        )
+        return (finalRuleCount, finalized.truncatedRuleCount, resolvedAdvanced.text, finalized.outputChanged)
     }
 
     struct EnginePlanInputs {
@@ -2408,146 +2399,154 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         let targets: [ContentBlockerTargetInfo]
         let disabledSites: [String]
         let cosmeticMarker: String?
+        let packMaxConcurrency: Int
+        let targetExtrasBySlot: [Int: String]
     }
 
-    private struct SharedPlanBundle {
-        let plan: WBEngine.Plan
-        let requestJSON: String
+    private struct BuiltPlanRequest {
+        let requestJSON, planRequestJSON, planExtrasJSON, carveOuts: String
+        let includeCookieNoticesCompatibility: Bool
         let fingerprints: [String]
-        let planExtrasJSON: String
-        let carveOuts: String
+        let savedTargets: [SavedTargetBase?]
+    }
+
+    private static func slotExtras(for targets: [ContentBlockerTargetInfo], _ extraRulesText: (ContentBlockerTargetInfo) -> String?) -> [Int: String] {
+        Dictionary(targets.compactMap { t in extraRulesText(t).flatMap { $0.isEmpty ? nil : (t.slot, $0) } }, uniquingKeysWith: { _, b in b })
+    }
+
+    private static func buildPlanRequest(
+        filters: [FilterList] = [], orderedSelectedFilters: [FilterList], distribution: ContentBlockerDistribution,
+        followsPlan: Bool = true, targetInfo: ContentBlockerTargetInfo? = nil, allTargets: [ContentBlockerTargetInfo],
+        disabledSites: [String], cosmeticSites: CosmeticFilteringPreference.Sites, containerURL: URL,
+        targetExtrasBySlot: [Int: String], retainParseCache: Bool = false, cachePackOutputs: Bool = true, skipPack: Bool = false
+    ) throws -> BuiltPlanRequest {
+        let selectedIDs = Set(orderedSelectedFilters.map(\.id))
+        let planFilters = followsPlan ? orderedSelectedFilters : orderedSelectedFilters + filters.filter { !selectedIDs.contains($0.id) }
+        let available = planFilters.compactMap { filter -> (FilterList, URL)? in
+            // Read each list's signature marker and engine input once per CompilationScope so a
+            // concurrent download rename cannot split blockers across two different plans.
+            _ = ContentBlockerIncrementalCache.localFileFingerprint(for: filter, containerURL: containerURL)
+            let engineURL = CompilationScope.reading("list-file|\(containerURL.path)|\(filter.id.uuidString)") {
+                ContentBlockerIncrementalCache.existingLocalFileURL(for: filter, containerURL: containerURL)
+                    .map { filter.engineInputURL(at: $0) }
+            }
+            return engineURL.map { (filter, $0) }
+        }
+        let indexes = Dictionary(uniqueKeysWithValues: available.enumerated().map { ($0.element.0.id, $0.offset) })
+        var lists: [[String: Any]] = [], fingerprintEntries: [String] = []
+        for (filter, url) in available {
+            let fileKey = CompilationScope.reading("list-file-key|\(url.path)") { WBEngine.Plan.fileKey(url.path) }
+            var entry: [String: Any] = [
+                "id": filter.id.uuidString, "path": url.path, "trusted": filter.isTrustedSource,
+                "scope": ["exclude": FilterListSiteExclusion.normalizedDomains(from: filter.appliedExcludedSites),
+                          "only": filter.appliedSelectedSites.map { FilterListSiteExclusion.normalizedDomains(from: $0) } as Any? ?? NSNull()]
+            ]
+            if let fileKey { entry["cache_key"] = fileKey }
+            lists.append(entry); fingerprintEntries.append(fileKey ?? "missing")
+        }
+        let carveOuts = memoizedRedirectCarveOuts(containerURL: containerURL)
+        let includeCookieNoticesCompatibility = includesCookieNoticesCompatibility(in: planFilters)
+        let targets: [[String: Any]] = allTargets.map { target in
+            let custom = target == targetInfo && !followsPlan
+            let targetLists: [[String: Any]] = (custom ? filters : distribution.filtersByTarget[target] ?? []).compactMap { filter in
+                guard let index = indexes[filter.id] else { return nil }
+                var item: [String: Any] = ["list": index]
+                if !custom, let shard = distribution.shardsByTarget[target]?[filter.id] { item["shard"] = [shard.index, shard.count] }
+                return item
+            }
+            var spec: [String: Any] = ["slot": target.slot, "lists": targetLists]
+            if let own = targetExtrasBySlot[target.slot], !own.isEmpty {
+                spec["extras"] = engineExtrasObjects(
+                    ownRules: own,
+                    carveOuts: carveOuts,
+                    includeCookieNoticesCompatibility: includeCookieNoticesCompatibility
+                )
+            }
+            return spec
+        }
+        let safari = SafariVersionDetection.current, limits = nativePlanLimits(disabledSites: disabledSites)
+        let planExtras = engineExtrasObjects(
+            ownRules: "",
+            carveOuts: carveOuts,
+            includeCookieNoticesCompatibility: includeCookieNoticesCompatibility
+        )
+        let planExtrasJSON = try serializedEngineExtras(
+            ownRules: "",
+            carveOuts: carveOuts,
+            includeCookieNoticesCompatibility: includeCookieNoticesCompatibility
+        )
+        #if os(iOS)
+        let defaultMax = ProcessInfo.processInfo.physicalMemory <= 4 * 1024 * 1024 * 1024 ? 24 * 1024 * 1024 : 100 * 1024 * 1024
+        #else
+        let defaultMax = 100 * 1024 * 1024
+        #endif
+        let request: [String: Any] = [
+            "safari": [safari.major, safari.minor], "lists": lists, "targets": targets, "extras": planExtras,
+            "cache_pack_outputs_max_bytes": cachePackOutputs ? defaultMax : 0,
+            "pack_max_concurrency": CompilationScope.current?.targetCapacity ?? CompilationScope.targetCapacity(interactive: false),
+            "retain_parse_cache": retainParseCache, "skip_pack": skipPack,
+            "limits": ["rules": followsPlan ? limits.rules : 0, "bytes": limits.bytes],
+            "cosmetics": ["exclude": cosmeticSites.excludedSites,
+                          "only": cosmeticSites.onlySelectedSites ? (cosmeticSites.selectedSites ?? []) as Any : NSNull(),
+                          "generic": cosmeticSites.includesGeneric]
+        ]
+        let requestJSON = String(decoding: try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]), as: UTF8.self)
+        let savedTargets = allTargets.map { savedTargetBase(rulesFilename: $0.rulesFilename, containerURL: containerURL) }
+        let knownTargets: [Any] = zip(allTargets, savedTargets).map { target, saved -> Any in
+            guard let saved else { return NSNull() }
+            let hasOwn = !(targetExtrasBySlot[target.slot] ?? "").isEmpty
+            if !hasOwn, saved.includesOwnRules { return NSNull() }
+            return ["fingerprint": String(format: "%016llx", hasOwn ? saved.fingerprint : saved.packFingerprint), "rules": saved.rules, "bytes": saved.bytes] as [String: Any]
+        }
+        let knownJSON = String(decoding: try JSONSerialization.data(withJSONObject: knownTargets), as: UTF8.self)
+        let planRequestJSON = String(requestJSON.dropLast()) + ",\"known_targets\":\(knownJSON)}"
+        return BuiltPlanRequest(requestJSON: requestJSON, planRequestJSON: planRequestJSON, planExtrasJSON: planExtrasJSON,
+                                carveOuts: carveOuts, includeCookieNoticesCompatibility: includeCookieNoticesCompatibility,
+                                fingerprints: fingerprintEntries, savedTargets: savedTargets)
     }
 
     /// The engine plan that builds every blocker for one selection.
     static func enginePlanInputs(
-        filters: [FilterList],
-        orderedSelectedFilters: [FilterList],
-        targetInfo: ContentBlockerTargetInfo,
-        allTargets: [ContentBlockerTargetInfo],
-        disabledSites: [String],
-        extraRulesText: String?,
-        cosmeticSites: CosmeticFilteringPreference.Sites,
-        containerURL: URL
+        filters: [FilterList], orderedSelectedFilters: [FilterList], targetInfo: ContentBlockerTargetInfo,
+        allTargets: [ContentBlockerTargetInfo], disabledSites: [String], extraRulesText: String?,
+        cosmeticSites: CosmeticFilteringPreference.Sites, containerURL: URL
     ) throws -> EnginePlanInputs {
         guard let targetIndex = allTargets.firstIndex(of: targetInfo) else { throw CocoaError(.fileNoSuchFile) }
-        let ownRules = extraRulesText ?? ""
+        let ownRules = extraRulesText ?? "", effectiveExtraRulesBySlot = CompilationScope.current?.extraRulesBySlot ?? [:]
         let cacheKey = SharedPlanCacheKey(
-            compilerIdentity: SafariVersionDetection.compilerIdentity,
-            containerPath: containerURL.path,
+            compilerIdentity: SafariVersionDetection.compilerIdentity, containerPath: containerURL.path,
             filters: orderedSelectedFilters.map {
                 "\($0.id.uuidString)|\($0.isTrustedSource)|\($0.sourceRuleCount ?? -1)|\($0.sourceSizeBytes ?? -1)|\(FilterListSiteExclusion.scopeMarker(excluding: $0.appliedExcludedSites, including: $0.appliedSelectedSites))"
             },
-            targets: allTargets,
-            disabledSites: disabledSites,
-            cosmeticMarker: cosmeticSites.cacheMarker
+            targets: allTargets, disabledSites: disabledSites, cosmeticMarker: cosmeticSites.cacheMarker,
+            packMaxConcurrency: CompilationScope.current?.targetCapacity ?? CompilationScope.targetCapacity(interactive: false),
+            targetExtrasBySlot: effectiveExtraRulesBySlot
         )
-
-        func buildPlan(distribution: ContentBlockerDistribution, followsPlan: Bool) throws -> SharedPlanBundle {
-            let selectedIDs = Set(orderedSelectedFilters.map(\.id))
-            let planFilters = followsPlan ? orderedSelectedFilters : orderedSelectedFilters + filters.filter { !selectedIDs.contains($0.id) }
-            let available = planFilters.compactMap { filter -> (FilterList, URL)? in
-                ContentBlockerIncrementalCache.existingLocalFileURL(for: filter, containerURL: containerURL)
-                    .map { (filter, filter.engineInputURL(at: $0)) }
-            }
-            let indexes = Dictionary(uniqueKeysWithValues: available.enumerated().map { ($0.element.0.id, $0.offset) })
-            var lists: [[String: Any]] = []
-            var fingerprintEntries: [String] = []
-            lists.reserveCapacity(available.count)
-            fingerprintEntries.reserveCapacity(available.count)
-            for (filter, url) in available {
-                let fileKey = WBEngine.Plan.fileKey(url.path)
-                var entry: [String: Any] = [
-                    "id": filter.id.uuidString,
-                    "path": url.path,
-                    "trusted": filter.isTrustedSource,
-                    "scope": [
-                        "exclude": FilterListSiteExclusion.normalizedDomains(from: filter.appliedExcludedSites),
-                        "only": filter.appliedSelectedSites.map { FilterListSiteExclusion.normalizedDomains(from: $0) } as Any? ?? NSNull()
-                    ]
-                ]
-                if let fileKey { entry["cache_key"] = fileKey }
-                lists.append(entry)
-                fingerprintEntries.append(fileKey ?? "missing")
-            }
-            let targets: [[String: Any]] = allTargets.map { target in
-                let custom = target == targetInfo && !followsPlan
-                let assigned = custom ? filters : distribution.filtersByTarget[target] ?? []
-                let targetLists: [[String: Any]] = assigned.compactMap { filter in
-                    guard let index = indexes[filter.id] else { return nil }
-                    var item: [String: Any] = ["list": index]
-                    if !custom, let shard = distribution.shardsByTarget[target]?[filter.id] {
-                        item["shard"] = [shard.index, shard.count]
-                    }
-                    return item
-                }
-                return ["slot": target.slot, "lists": targetLists]
-            }
-            let safari = SafariVersionDetection.current
-            let limits = nativePlanLimits(disabledSites: disabledSites)
-            let carveOuts = memoizedRedirectCarveOuts(containerURL: containerURL)
-            let planExtras = engineExtrasObjects(ownRules: "", carveOuts: carveOuts)
-            let planExtrasJSON = try serializedEngineExtras(ownRules: "", carveOuts: carveOuts)
-            #if os(iOS)
-            let packOutputsMaxBytes = ProcessInfo.processInfo.physicalMemory <= 4 * 1024 * 1024 * 1024
-                ? 24 * 1024 * 1024 : 100 * 1024 * 1024
-            #else
-            let packOutputsMaxBytes = 100 * 1024 * 1024
-            #endif
-            let request: [String: Any] = ["safari": [safari.major, safari.minor], "lists": lists, "targets": targets,
-                "extras": planExtras, "cache_pack_outputs_max_bytes": packOutputsMaxBytes,
-                "limits": ["rules": followsPlan ? limits.rules : 0, "bytes": limits.bytes],
-                "cosmetics": ["exclude": cosmeticSites.excludedSites,
-                              "only": cosmeticSites.onlySelectedSites ? (cosmeticSites.selectedSites ?? []) as Any : NSNull(),
-                              "generic": cosmeticSites.includesGeneric]]
-            let requestJSON = String(decoding: try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]), as: UTF8.self)
-            let planKey = "wbe-plan|\(SafariVersionDetection.compilerIdentity)|\(containerURL.path)|\(requestJSON)|\(fingerprintEntries.joined(separator: "\n"))"
-            let makePlan = {
-                let knownTargets: [Any] = allTargets.map { target -> Any in
-                    guard let saved = savedTargetBase(rulesFilename: target.rulesFilename, containerURL: containerURL) else { return NSNull() }
-                    if saved.includesOwnRules, followsPlan,
-                       saved.rules > limits.rules || (limits.bytes > 0 && saved.bytes > limits.bytes) { return NSNull() }
-                    return ["fingerprint": String(format: "%016llx", saved.packFingerprint), "rules": saved.rules, "bytes": saved.bytes] as [String: Any]
-                }
-                let knownTargetsJSON = String(decoding: try JSONSerialization.data(withJSONObject: knownTargets), as: UTF8.self)
-                let planRequestJSON: String
-                if requestJSON.hasSuffix("}") {
-                    planRequestJSON = String(requestJSON.dropLast()) + ",\"known_targets\":\(knownTargetsJSON)}"
-                } else {
-                    var planRequest = request
-                    planRequest["known_targets"] = knownTargets
-                    planRequestJSON = String(decoding: try JSONSerialization.data(withJSONObject: planRequest), as: UTF8.self)
-                }
-                return try WBEngine.Plan(requestJSON: planRequestJSON, hasFileKeys: true, cancellation: CompilationScope.current?.cancellation)
-            }
-            let plan = try followsPlan
-                ? makePlan()
-                : (CompilationScope.current.map { try $0.memoized(planKey, makePlan) } ?? makePlan())
-            return SharedPlanBundle(
-                plan: plan,
-                requestJSON: requestJSON,
-                fingerprints: fingerprintEntries,
-                planExtrasJSON: planExtrasJSON,
-                carveOuts: carveOuts
+        func buildPlan(distribution: ContentBlockerDistribution, followsPlan: Bool) throws -> (plan: WBEngine.Plan, built: BuiltPlanRequest) {
+            let built = try buildPlanRequest(
+                filters: filters, orderedSelectedFilters: orderedSelectedFilters, distribution: distribution,
+                followsPlan: followsPlan, targetInfo: targetInfo, allTargets: allTargets,
+                disabledSites: disabledSites, cosmeticSites: cosmeticSites, containerURL: containerURL,
+                targetExtrasBySlot: effectiveExtraRulesBySlot
             )
+            let makePlan = { try WBEngine.Plan(requestJSON: built.planRequestJSON, hasFileKeys: true, cancellation: CompilationScope.current?.cancellation) }
+            let planKey = "wbe-plan|\(SafariVersionDetection.compilerIdentity)|\(containerURL.path)|\(built.requestJSON)|\(built.fingerprints.joined(separator: "\n"))"
+            let plan = try followsPlan ? makePlan() : (CompilationScope.current.map { try $0.memoized(planKey, makePlan) } ?? makePlan())
+            return (plan, built)
         }
-
-        // Hoist shared plan preparation across all targets in a CompilationScope.
         let distribution = ContentBlockerMappingService.plan(selectedFilters: orderedSelectedFilters, across: allTargets)
         let followsPlan = Set((distribution.filtersByTarget[targetInfo] ?? []).map(\.id)) == Set(filters.map(\.id))
-        let bundle: SharedPlanBundle
-        if followsPlan, let scope = CompilationScope.current {
-            bundle = try scope.memoized(cacheKey) { try buildPlan(distribution: distribution, followsPlan: true) }
-        } else {
-            bundle = try buildPlan(distribution: distribution, followsPlan: followsPlan)
-        }
-        let extrasJSON = ownRules.isEmpty ? bundle.planExtrasJSON : try serializedEngineExtras(ownRules: ownRules, carveOuts: bundle.carveOuts)
+        let bundle = (followsPlan ? CompilationScope.current : nil) != nil
+            ? try CompilationScope.current!.memoized(cacheKey) { try buildPlan(distribution: distribution, followsPlan: true) }
+            : try buildPlan(distribution: distribution, followsPlan: followsPlan)
+        let extrasJSON = ownRules.isEmpty ? bundle.built.planExtrasJSON : try serializedEngineExtras(
+            ownRules: ownRules,
+            carveOuts: bundle.built.carveOuts,
+            includeCookieNoticesCompatibility: bundle.built.includeCookieNoticesCompatibility
+        )
         return EnginePlanInputs(
-            plan: bundle.plan,
-            targetIndex: targetIndex,
-            requestJSON: bundle.requestJSON,
-            fingerprints: bundle.fingerprints,
-            extrasJSON: extrasJSON,
-            planExtrasJSON: ownRules.isEmpty ? nil : bundle.planExtrasJSON
+            plan: bundle.plan, targetIndex: targetIndex, requestJSON: bundle.built.requestJSON, fingerprints: bundle.built.fingerprints,
+            extrasJSON: extrasJSON, planExtrasJSON: ownRules == (effectiveExtraRulesBySlot[targetInfo.slot] ?? "") ? nil : bundle.built.planExtrasJSON
         )
     }
 
@@ -2589,25 +2588,15 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     }
 
     static func savedTargetBase(rulesFilename: String, containerURL: URL) -> SavedTargetBase? {
-        guard let fingerprint = savedPlanFingerprint(rulesFilename: rulesFilename, containerURL: containerURL) else {
-            return nil
-        }
+        guard let fingerprint = savedPlanFingerprint(rulesFilename: rulesFilename, containerURL: containerURL) else { return nil }
         let separatePackFingerprint = savedFingerprint(filename: packFingerprintFilename(for: rulesFilename), containerURL: containerURL)
-        let packFingerprint = separatePackFingerprint ?? fingerprint
         let baseFilename = ContentBlockerIncrementalCache.baseRulesFilename(for: rulesFilename)
-        guard let countText = try? String(
-                contentsOf: containerURL.appendingPathComponent("\(baseFilename).count"), encoding: .utf8),
+        guard let countText = try? String(contentsOf: containerURL.appendingPathComponent("\(baseFilename).count"), encoding: .utf8),
               let rules = Int(countText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let bytes = (try? FileManager.default.attributesOfItem(
-                  atPath: containerURL.appendingPathComponent(baseFilename).path))?[.size] as? Int
+              let bytes = (try? FileManager.default.attributesOfItem(atPath: containerURL.appendingPathComponent(baseFilename).path))?[.size] as? Int
         else { return nil }
-        return SavedTargetBase(
-            fingerprint: fingerprint,
-            packFingerprint: packFingerprint,
-            includesOwnRules: separatePackFingerprint != nil,
-            rules: rules,
-            bytes: bytes
-        )
+        return SavedTargetBase(fingerprint: fingerprint, packFingerprint: separatePackFingerprint ?? fingerprint,
+                               includesOwnRules: separatePackFingerprint != nil, rules: rules, bytes: bytes)
     }
 
     /// What a rebuild of `allTargets` would change, judged by each blocker's plan
@@ -2631,24 +2620,24 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     ) throws -> TargetRebuildScan {
         try withLocalCompilationScope {
             let ordered = ContentBlockerMappingService.orderedForCompilation(orderedSelectedFilters)
-            let distribution = ContentBlockerMappingService.plan(selectedFilters: ordered, across: allTargets)
-            let cosmeticSites = CosmeticFilteringPreference.effectiveSites(groupIdentifier: groupIdentifier)
-            var dirty: [Int] = []
-            var savedRules: [Int?] = []
-            var fits = true
-            for (index, target) in allTargets.enumerated() {
-                let inputs = try enginePlanInputs(
-                    filters: ContentBlockerIncrementalCache.canonicalFilterOrder(distribution.filtersByTarget[target] ?? []),
-                    orderedSelectedFilters: ordered, targetInfo: target, allTargets: allTargets,
-                    disabledSites: disabledSites, extraRulesText: extraRulesText(target),
-                    cosmeticSites: cosmeticSites, containerURL: containerURL)
-                if inputs.plan.capacity != nil { fits = false }
-                let saved = savedTargetBase(rulesFilename: target.rulesFilename, containerURL: containerURL)
-                savedRules.append(saved?.rules)
-                let fingerprint = try inputs.plan.targetFingerprint(inputs.targetIndex, extras: inputs.extrasJSON)
-                if saved?.fingerprint != fingerprint { dirty.append(index) }
+            let extrasBySlot = slotExtras(for: allTargets, extraRulesText)
+            let built = try buildPlanRequest(
+                orderedSelectedFilters: ordered, distribution: ContentBlockerMappingService.plan(selectedFilters: ordered, across: allTargets),
+                allTargets: allTargets, disabledSites: disabledSites,
+                cosmeticSites: plannedCosmeticSites(groupIdentifier: groupIdentifier),
+                containerURL: containerURL, targetExtrasBySlot: extrasBySlot, cachePackOutputs: false, skipPack: true
+            )
+            let plan = try WBEngine.Plan(requestJSON: built.planRequestJSON, hasFileKeys: true, cancellation: CompilationScope.current?.cancellation)
+            let dirty = try allTargets.indices.filter { i in
+                let own = extrasBySlot[allTargets[i].slot] ?? ""
+                let extras = own.isEmpty ? built.planExtrasJSON : try serializedEngineExtras(
+                    ownRules: own,
+                    carveOuts: built.carveOuts,
+                    includeCookieNoticesCompatibility: built.includeCookieNoticesCompatibility
+                )
+                return built.savedTargets[i]?.fingerprint != (try plan.targetFingerprint(i, extras: extras))
             }
-            return TargetRebuildScan(dirtyIndices: dirty, savedRuleCounts: savedRules, fitsLimits: fits)
+            return TargetRebuildScan(dirtyIndices: dirty, savedRuleCounts: built.savedTargets.map { $0?.rules }, fitsLimits: plan.capacity == nil)
         }
     }
 
@@ -2667,108 +2656,83 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     /// (such as `measureListSizes` followed by `previewListRemovals`) so the
     /// parse cache stays warm on iOS.
     public static func withCompilationScope<T>(_ body: () async throws -> T) async rethrows -> T {
-        if CompilationScope.current != nil {
-            return try await body()
-        }
-        return try await CompilationScope.$current.withValue(CompilationScope()) {
-            try await body()
-        }
+        if CompilationScope.current != nil { return try await body() }
+        let scope = CompilationScope()
+        return try await withTaskCancellationHandler { try await CompilationScope.$current.withValue(scope, operation: body) } onCancel: { scope.cancel() }
     }
 
     private static func withLocalCompilationScope<T>(_ body: () throws -> T) rethrows -> T {
-        if CompilationScope.current != nil {
-            return try body()
-        }
-        return try CompilationScope.$current.withValue(CompilationScope()) {
-            try body()
-        }
+        CompilationScope.current != nil ? try body() : try CompilationScope.$current.withValue(CompilationScope(), operation: body)
     }
 
-    private static func engineExtrasObjects(ownRules: String, carveOuts: String) -> [[String: Any]] {
-        [
-            ["text": embeddedCompatibilityRules, "trusted": true, "every_blocker": true],
-            ["text": ownRules, "trusted": true],
-            ["text": carveOuts, "trusted": false]
-        ]
+    private static func engineExtrasObjects(
+        ownRules: String,
+        carveOuts: String,
+        includeCookieNoticesCompatibility: Bool = false
+    ) -> [[String: Any]] {
+        let compatibilityRules = includeCookieNoticesCompatibility
+            ? "\(embeddedCompatibilityRules)\n\(cookieNoticesCompatibilityRules)"
+            : embeddedCompatibilityRules
+        // Own rules are Element Zapper hides from page messages/sync/backups, never trusted scriptlets.
+        return [["text": compatibilityRules, "trusted": true, "every_blocker": true], ["text": ownRules, "trusted": false], ["text": carveOuts, "trusted": false]]
     }
 
-    private static func serializedEngineExtras(ownRules: String, carveOuts: String) throws -> String {
-        let extras = engineExtrasObjects(ownRules: ownRules, carveOuts: carveOuts)
-        return String(decoding: try JSONSerialization.data(withJSONObject: extras), as: UTF8.self)
+    private static func serializedEngineExtras(
+        ownRules: String,
+        carveOuts: String,
+        includeCookieNoticesCompatibility: Bool = false
+    ) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: engineExtrasObjects(
+            ownRules: ownRules,
+            carveOuts: carveOuts,
+            includeCookieNoticesCompatibility: includeCookieNoticesCompatibility
+        )), as: UTF8.self)
     }
 
-    /// Builds every blocker for `selectedFilters` and returns each one's final
-    /// JSON size and rule count, untruncated. Nothing is written.
+    /// Measures every blocker for `selectedFilters` via `Plan` packing and returns
+    /// each one's final JSON size and rule count, untruncated. Nothing is written.
     static func measureBlockers(
-        selectedFilters: [FilterList],
-        targets: [ContentBlockerTargetInfo],
-        disabledSites: [String],
-        extraRulesText: (ContentBlockerTargetInfo) -> String?,
-        groupIdentifier: String,
-        containerURL: URL,
-        isCancelled: () -> Bool
+        selectedFilters: [FilterList], targets: [ContentBlockerTargetInfo], disabledSites: [String],
+        extraRulesText: (ContentBlockerTargetInfo) -> String?, groupIdentifier: String, containerURL: URL, isCancelled: () -> Bool
     ) throws -> [(bytes: Int, rules: Int)] {
-        guard let firstTarget = targets.first else { return [] }
+        guard !targets.isEmpty else { return [] }
+        if isCancelled() { throw CancellationError() }
         let ordered = ContentBlockerMappingService.orderedForCompilation(selectedFilters)
-        let distribution = ContentBlockerMappingService.plan(selectedFilters: ordered, across: targets)
-        let cosmeticSites = CosmeticFilteringPreference.effectiveSites(groupIdentifier: groupIdentifier)
-        let baseInputs = try enginePlanInputs(
-            filters: ContentBlockerIncrementalCache.canonicalFilterOrder(distribution.filtersByTarget[firstTarget] ?? []),
-            orderedSelectedFilters: ordered, targetInfo: firstTarget, allTargets: targets,
-            disabledSites: disabledSites, extraRulesText: nil, cosmeticSites: cosmeticSites, containerURL: containerURL
+        let built = try buildPlanRequest(
+            orderedSelectedFilters: ordered, distribution: ContentBlockerMappingService.plan(selectedFilters: ordered, across: targets),
+            allTargets: targets, disabledSites: disabledSites,
+            cosmeticSites: plannedCosmeticSites(groupIdentifier: groupIdentifier),
+            containerURL: containerURL, targetExtrasBySlot: slotExtras(for: targets, extraRulesText), retainParseCache: true, cachePackOutputs: false
         )
-        let carveOuts = RemoveParamDNRRuleGenerator.savedRedirectCarveOuts(containerURL: containerURL)
-        return try targets.enumerated().map { index, target in
-            if isCancelled() { throw CancellationError() }
-            let ownRules = extraRulesText(target) ?? ""
-            let extrasJSON = ownRules.isEmpty
-                ? baseInputs.extrasJSON
-                : try serializedEngineExtras(ownRules: ownRules, carveOuts: carveOuts)
-            guard let compiled = try baseInputs.plan.compileTarget(
-                index,
-                extras: extrasJSON,
-                knownFingerprint: nil,
-                cancellation: CompilationScope.current?.cancellation
-            ) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            let empty = compiled.stats.nativeRules == 0
-            let finalized = finalizeContentBlockerJSON(
-                baseJSON: empty ? Data(inertContentBlockerRulesJSON.utf8) : compiled.safariRulesJSON,
-                disabledSites: disabledSites,
-                knownBaseCount: empty ? inertContentBlockerRuleCount : compiled.stats.nativeRules,
-                ruleLimit: .max
-            )
-            return (finalized.json.count, finalized.ruleCount)
-        }
+        let plan = try WBEngine.Plan(requestJSON: built.planRequestJSON, hasFileKeys: true, cancellation: CompilationScope.current?.cancellation)
+        let slots = plan.capacity?.slots ?? plan.measuredSlots
+        guard slots.count == targets.count else { throw CocoaError(.fileReadCorruptFile) }
+        let reserved = finalizeContentBlockerJSON(baseJSON: Data("[]".utf8), disabledSites: disabledSites, knownBaseCount: 0, ruleLimit: .max)
+        let extraRules = reserved.ruleCount, extraBytes = extraRules == 0 ? 0 : reserved.json.count - 1
+        let inert = finalizeContentBlockerJSON(
+            baseJSON: Data(inertContentBlockerRulesJSON.utf8), disabledSites: disabledSites, knownBaseCount: inertContentBlockerRuleCount, ruleLimit: .max
+        )
+        return slots.map { $0.rules == 0 ? (inert.json.count, inert.ruleCount) : ($0.bytes + extraBytes, $0.rules + extraRules) }
     }
 
     /// Each candidate's own size: what it adds when it is the only list on,
     /// over blockers holding just the built-in rules. Reported as it goes.
     public static func measureListSizes(
-        candidates: [FilterList],
-        targets: [ContentBlockerTargetInfo],
-        disabledSites: [String],
-        groupIdentifier: String,
-        isCancelled: @escaping () -> Bool,
-        onSize: (_ filterID: UUID, _ bytes: Int, _ rules: Int) -> Void
+        candidates: [FilterList], targets: [ContentBlockerTargetInfo], disabledSites: [String],
+        groupIdentifier: String, isCancelled: @escaping () -> Bool, onSize: (_ filterID: UUID, _ bytes: Int, _ rules: Int) -> Void
     ) {
         guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupIdentifier) else { return }
         withLocalCompilationScope {
             func measure(_ selection: [FilterList]) -> (bytes: Int, rules: Int)? {
                 guard let sizes = try? measureBlockers(
                     selectedFilters: selection, targets: targets, disabledSites: disabledSites,
-                    extraRulesText: { _ in nil }, groupIdentifier: groupIdentifier,
-                    containerURL: containerURL, isCancelled: isCancelled
+                    extraRulesText: { _ in nil }, groupIdentifier: groupIdentifier, containerURL: containerURL, isCancelled: isCancelled
                 ) else { return nil }
                 return (sizes.map(\.bytes).reduce(0, +), sizes.map(\.rules).reduce(0, +))
             }
             guard let empty = measure([]) else { return }
-            for candidate in candidates {
-                guard !isCancelled() else { return }
-                if let alone = measure([candidate]) {
-                    onSize(candidate.id, max(0, alone.bytes - empty.bytes), max(0, alone.rules - empty.rules))
-                }
+            for candidate in candidates where !isCancelled() {
+                if let alone = measure([candidate]) { onSize(candidate.id, max(0, alone.bytes - empty.bytes), max(0, alone.rules - empty.rules)) }
                 malloc_zone_pressure_relief(nil, 0)
             }
         }
@@ -2778,60 +2742,40 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     /// every blocker, so each preview is what applying that change would give.
     /// Reported as it goes, until done or cancelled.
     public static func previewListRemovals(
-        candidates: [FilterList],
-        selectedFilters: [FilterList],
-        targets: [ContentBlockerTargetInfo],
-        disabledSites: [String],
-        extraRulesText: @escaping (ContentBlockerTargetInfo) -> String?,
-        groupIdentifier: String,
-        isCancelled: @escaping () -> Bool,
-        onPreview: (ListRemovalPreview) -> Void
+        candidates: [FilterList], selectedFilters: [FilterList], targets: [ContentBlockerTargetInfo], disabledSites: [String],
+        extraRulesText: @escaping (ContentBlockerTargetInfo) -> String?, groupIdentifier: String,
+        isCancelled: @escaping () -> Bool, onPreview: (ListRemovalPreview) -> Void
     ) {
         guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupIdentifier) else { return }
         withLocalCompilationScope {
-            for candidate in candidates {
-                guard !isCancelled() else { return }
-                let remaining = selectedFilters.filter { $0.id != candidate.id }
+            for candidate in candidates where !isCancelled() {
                 guard let sizes = try? measureBlockers(
-                    selectedFilters: remaining, targets: targets, disabledSites: disabledSites,
-                    extraRulesText: extraRulesText, groupIdentifier: groupIdentifier,
-                    containerURL: containerURL, isCancelled: isCancelled
+                    selectedFilters: selectedFilters.filter { $0.id != candidate.id }, targets: targets, disabledSites: disabledSites,
+                    extraRulesText: extraRulesText, groupIdentifier: groupIdentifier, containerURL: containerURL, isCancelled: isCancelled
                 ) else { continue }
-                let bytes = sizes.map(\.bytes).max() ?? 0
-                let rules = sizes.map(\.rules).max() ?? 0
+                let bytes = sizes.map(\.bytes).max() ?? 0, rules = sizes.map(\.rules).max() ?? 0
                 #if os(iOS)
                 let fitsBytes = bytes <= safariContentBlockerJSONSizeLimit
                 #else
                 let fitsBytes = true
                 #endif
-                onPreview(ListRemovalPreview(
-                    filterID: candidate.id, name: candidate.name, largestBytes: bytes, largestRules: rules,
-                    fits: fitsBytes && rules <= safariContentBlockerRuleLimit
-                ))
+                onPreview(ListRemovalPreview(filterID: candidate.id, name: candidate.name, largestBytes: bytes, largestRules: rules,
+                                             fits: fitsBytes && rules <= safariContentBlockerRuleLimit))
                 malloc_zone_pressure_relief(nil, 0)
             }
         }
     }
 
     /// Applies disabled-site ignore rules without exceeding Safari's per-extension limit.
-    /// Plain domains batch into a single `if-domain` rule (and wildcard TLDs into a single
-    /// `if-top-url` rule) instead of emitting one rule per site. When the combined list would
-    /// overflow, trailing converted rules are dropped so the ignore rules still fit.
     public static func finalizeContentBlockerJSON(
-        baseJSON: Data,
-        disabledSites: [String],
-        cosmeticDisabledSites: [String] = [],
-        knownBaseCount: Int? = nil,
-        ruleLimit: Int = safariContentBlockerRuleLimit
+        baseJSON: Data, disabledSites: [String], cosmeticDisabledSites: [String] = [],
+        knownBaseCount: Int? = nil, ruleLimit: Int = safariContentBlockerRuleLimit
     ) -> (json: Data, ruleCount: Int, truncatedRuleCount: Int) {
-        let finalized = finalizeContentBlockerJSONWithPrefix(
-            baseJSON: baseJSON,
-            disabledSites: disabledSites,
-            cosmeticDisabledSites: cosmeticDisabledSites,
-            knownBaseCount: knownBaseCount,
-            ruleLimit: ruleLimit
+        let f = finalizeContentBlockerJSONWithPrefix(
+            baseJSON: baseJSON, disabledSites: disabledSites, cosmeticDisabledSites: cosmeticDisabledSites,
+            knownBaseCount: knownBaseCount, ruleLimit: ruleLimit
         )
-        return (finalized.json, finalized.ruleCount, finalized.truncatedRuleCount)
+        return (f.json, f.ruleCount, f.truncatedRuleCount)
     }
 
     private static func finalizeContentBlockerJSONWithPrefix(
@@ -2941,34 +2885,21 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         os_log(.info, "Successfully saved rules to %@", sharedFileURL.path)
     }
 
-    /// Batches plain domains into one `if-domain` rule and TLD wildcard exclusions
-    /// (`name.*`, #1032) into one `if-top-url` rule so N disabled sites consume at
-    /// most 1-2 Safari rule slots instead of N.
+    /// Batches all site exclusions (plain hosts and `name.*`) into one host-anchored
+    /// `if-top-url` rule so N disabled sites consume at most 1 Safari rule slot and never
+    /// match query strings the way WebKit's unanchored `if-domain` does.
     private static func batchedIgnoreRuleJSONStrings(
         for sites: [String],
         documentOnly: Bool
     ) -> [String] {
-        var domains: [String] = []
-        var topURLPatterns: [String] = []
-        for site in sites {
+        let topURLPatterns = sites.compactMap { site -> String? in
             let trimmed = site.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if let pattern = FilterListSiteExclusion.wildcardTopURLPattern(trimmed) {
-                topURLPatterns.append("\"\(escapeForJSONString(pattern))\"")
-            } else {
-                let wildcardDomain = trimmed.hasPrefix("*") ? trimmed : "*\(trimmed)"
-                domains.append("\"\(escapeForJSONString(wildcardDomain))\"")
-            }
+            guard !trimmed.isEmpty else { return nil }
+            return "\"\(escapeForJSONString(FilterListSiteExclusion.topURLPattern(trimmed)))\""
         }
+        guard !topURLPatterns.isEmpty else { return [] }
         let resourceType = documentOnly ? "\"resource-type\":[\"document\"]," : ""
-        var rules: [String] = []
-        if !domains.isEmpty {
-            rules.append("{\"action\":{\"type\":\"ignore-previous-rules\"},\"trigger\":{\"url-filter\":\".*\",\(resourceType)\"if-domain\":[\(domains.joined(separator: ","))]}}")
-        }
-        if !topURLPatterns.isEmpty {
-            rules.append("{\"action\":{\"type\":\"ignore-previous-rules\"},\"trigger\":{\"url-filter\":\".*\",\(resourceType)\"if-top-url\":[\(topURLPatterns.joined(separator: ","))]}}")
-        }
-        return rules
+        return ["{\"action\":{\"type\":\"ignore-previous-rules\"},\"trigger\":{\"url-filter\":\".*\",\(resourceType)\"if-top-url\":[\(topURLPatterns.joined(separator: ","))]}}"]
     }
 
     /// Inserts cosmetic-only `ignore-previous-rules` right after the leading
@@ -3021,7 +2952,7 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
     /// Whether the Scripts extension has a per-page engine to read. An upgrade
     /// from before wBlock 4 has none until its first apply.
     public static func hasPublishedFilterEngine(groupIdentifier: String) -> Bool {
-        FilterEngineStore.hasPublishedEngine(groupIdentifier: groupIdentifier)
+        FilterEngineStore.currentTimestamp(groupIdentifier: groupIdentifier) > 0
     }
 
     /// Publishes the per-page engine built from the advanced (runtime) rules of
@@ -3031,45 +2962,28 @@ www.youtube.com#%#//scriptlet('trusted-youtube-backoff-recovery')
         groupIdentifier: String
     ) throws {
         try FilterEngineStore.publish(runtimeRules: combinedAdvancedRules, groupIdentifier: groupIdentifier)
+        setIncompleteRebuild(false, groupIdentifier: groupIdentifier)
     }
 }
 
 public nonisolated enum ContentBlockerChunkedHasher {
     public static let defaultChunkSize = 64 * 1024
 
-    public static func update(
-        with data: Data,
-        hasher: inout SHA256,
-        chunkSize: Int = defaultChunkSize,
-        isCancelled: (() -> Bool)? = nil
-    ) throws {
+    public static func update(with data: Data, hasher: inout SHA256, chunkSize: Int = defaultChunkSize, isCancelled: (() -> Bool)? = nil) throws {
         precondition(chunkSize > 0)
-        if isCancelled?() == true {
-            throw CancellationError()
-        }
+        if isCancelled?() == true { throw CancellationError() }
         var offset = data.startIndex
         while offset < data.endIndex {
-            if isCancelled?() == true {
-                throw CancellationError()
-            }
+            if isCancelled?() == true { throw CancellationError() }
             let end = min(offset + chunkSize, data.endIndex)
             hasher.update(data: data[offset..<end])
             offset = end
         }
     }
 
-    public static func hexDigest(
-        for data: Data,
-        chunkSize: Int = defaultChunkSize,
-        isCancelled: (() -> Bool)? = nil
-    ) throws -> String {
+    public static func hexDigest(for data: Data, chunkSize: Int = defaultChunkSize, isCancelled: (() -> Bool)? = nil) throws -> String {
         var hasher = SHA256()
-        try update(
-            with: data,
-            hasher: &hasher,
-            chunkSize: chunkSize,
-            isCancelled: isCancelled
-        )
+        try update(with: data, hasher: &hasher, chunkSize: chunkSize, isCancelled: isCancelled)
         return DigestSupport.hex(hasher.finalize())
     }
 }

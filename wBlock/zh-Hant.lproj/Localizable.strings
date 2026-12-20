@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "（%@ 條規則）";
 "%@ rules" = "%@ 條規則";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) 條來源規則)";
 "(pending)" = "(待處理)";
 "1." = "1.";
 "1h" = "1h";
 "2." = "2.";
 "7d" = "7d";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) 筆";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "塞爾維亞語、蒙特內哥羅語、克羅埃西亞語和波士尼亞語網站的過濾器清單。";
 "A filter list with this name already exists." = "具有該名稱的過濾器清單已存在。";
 "A filter list with this URL already exists in wBlock." = "wBlock 中已存在使用此 URL 的過濾器清單。";
@@ -340,7 +334,6 @@
 "Keep All" = "全部保留";
 "Keeps the app in portrait even if the device is rotated." = "即使旋轉裝置，也保持 App 為直向。";
 "Languages: %@" = "語言：%@";
-"Languages: \\(languageSummary)" = "語言：\\(languageSummary)";
 "last updated %@" = "上次更新 %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "第 %d 行不是有效的過濾規則。";
@@ -366,7 +359,6 @@
 "Next" = "下一步";
 "next" = "下一個";
 "Next: %@" = "下一步：%@";
-"Next: \\(compactStatusLine)" = "下一步：\\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "未找到進階規則，正在清除過濾器引擎";
 "No background run recorded" = "沒有記錄到背景執行";
 "No Content Available" = "沒有可用內容";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "設定 → App → Safari → 延伸功能";
 "Setup Instructions" = "設定說明";
 "Show Enabled Only" = "只顯示已啟用項目";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "顯示預覽 (\\(formatFileSize(previewLength)) / \\(formatFileSize(script.content.count)))";
 "Site Settings" = "網站設定";
 "Size:" = "大小：";
 "Skipped overlapping apply request" = "已略過重疊的套用請求";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "自動更新：%@";
 "That doesn't look like a filter list." = "這看起來不像過濾器清單。";
 "That name is already used by another filter list." = "該名稱已被另一個過濾器清單使用。";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "\\(bypassScript.name) 使用者腳本需要 \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Title is required." = "必須填寫名稱。";
 "Too many pending tasks" = "待處理工作太多";
 "Trace" = "追蹤";
-"Trust: \\(trust.capitalized)" = "信任度：\\(trust.capitalized)";
 "Unable to access shared container" = "無法存取共享容器";
 "Unapplied Filter Changes" = "未套用的過濾器變更";
 "Unavailable" = "無法使用";
@@ -570,7 +559,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Updating disabled sites..." = "正在更新已停用的網站...";
 "Updating…" = "更新中…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "URL 模式 (\\(script.matches.count))";
 "URLs" = "URL";
 "Use existing iCloud setup?" = "使用現有的 iCloud 設定？";
 "Use iCloud Setup" = "使用 iCloud 設定";
@@ -587,8 +575,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Userstyles" = "使用者樣式";
 "v%@" = "v%@";
 "Version %@" = "版本 %@";
-"Version \\(filter.version)" = "版本 \\(filter.version)";
-"Version \\(script.version)" = "版本 \\(script.version)";
 "Vietnamese adblock filter list." = "越南廣告封鎖過濾器清單。";
 "Delete Script" = "刪除腳本";
 "Delete Style" = "刪除樣式";
@@ -602,7 +588,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "wBlock" = "wBlock";
 "wBlock filter update started." = "wBlock 過濾器更新已開始。";
 "wBlock will fetch and enable the script automatically." = "wBlock 會自動擷取並啟用該腳本。";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "我們在 iCloud（\\(remoteConfigUpdatedAtText)）找到既有的 wBlock 設定。你可以略過新手導覽並改用它。";
 "Web extension %@" = "網頁延伸功能 %@";
 "Whitelist" = "允許清單";
 "Whitelisted" = "已允許";
@@ -1301,16 +1286,13 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Edit Redirect" = "編輯重新導向";
 "No Regex Redirects" = "沒有正規表示式重新導向";
 "No Matching Redirects" = "沒有符合的重新導向";
-"Applied to Safari" = "已套用至 Safari";
+"Saved" = "已儲存";
 "Applying to Safari…" = "正在套用至 Safari…";
-"Apply Now" = "立即套用";
 "Unapplied Changes" = "未套用的變更";
 "Apply pending filter and redirect changes to Safari." = "將待套用的過濾器與重新導向變更套用至 Safari。";
-"Changes apply automatically, or apply now to force a rebuild." = "變更會自動套用，或點按「立即套用」強制重新建置。";
 "Filtering is paused" = "過濾已暫停";
 "Resume filtering to apply redirect rules in Safari." = "恢復過濾以在 Safari 套用重新導向規則。";
 "Could not save redirect rules" = "無法儲存重新導向規則";
-"Safari Redirects" = "Safari 重新導向";
 "Safari Address Bar" = "Safari 網址列";
 "Safari default" = "Safari 預設";
 "Search Engine" = "搜尋引擎";
@@ -1349,6 +1331,29 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Total" = "總計";
 "URL Patterns" = "網址模式";
 "Applies To" = "套用至";
+"Same Match Pattern" = "比對模式相同";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "這些重新導向規則使用相同的比對模式。只有一條規則可以重新導向符合的網址。";
+"Delete List?" = "刪除清單？";
+"Delete Script?" = "刪除腳本？";
+"Delete Style?" = "刪除樣式？";
+"Delete \"%@\"? This removes the list and cannot be undone." = "要刪除「%@」嗎？這會移除該清單且無法復原。";
+"Delete \"%@\"? This removes the script and cannot be undone." = "要刪除「%@」嗎？這會移除該腳本且無法復原。";
+"Delete \"%@\"? This removes the style and cannot be undone." = "要刪除「%@」嗎？這會移除該樣式且無法復原。";
+"Priority" = "優先順序";
+"Priority %d" = "優先順序 %d";
+"Higher numbers run first (1–999)." = "數值越大越優先（1–999）。";
+"Prefix" = "前綴";
+"Suffix" = "後綴";
+"Both" = "兩者皆可";
+"Search redirect type" = "搜尋重新導向類型";
+"Default Engine" = "預設搜尋引擎";
+"Keyword Search" = "關鍵字搜尋";
+"Keyword" = "關鍵字";
+"Keyword (e.g. wiki)" = "關鍵字（例如 wiki）";
+"Keyword position" = "關鍵字位置";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "當 Safari 網址列搜尋以該關鍵字開頭或結尾時（例如 wiki 詞條 或 詞條 wiki）自動跳轉。關鍵字規則預設優先順序為 10，因此會優先於一般搜尋引擎重新導向。";
+"Pick a site to fill the keyword and search URL, or enter your own." = "選擇網站以自動填入關鍵字和搜尋 URL，或自行輸入。";
+"This keyword search redirect is already added." = "此關鍵字搜尋重新導向已新增。";
 
 /* Video Downloader */
 "Downloads" = "下載";
@@ -1455,5 +1460,3 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Allow wBlock to add images to Photos in Settings." = "請在系統設定中允許 wBlock 將圖片加入「照片」。";
 "The page image has been saved to your Photos library." = "網頁長圖已儲存到您的「照片」圖庫。";
 "Could not save this image to Photos." = "無法將此圖片儲存到「照片」。";
-
-

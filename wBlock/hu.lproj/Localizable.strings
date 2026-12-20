@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "(%@ szabály)";
 "%@ rules" = "%@ szabály";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) forrásszabály)";
 "(pending)" = "(függőben)";
 "1." = "1.";
 "1h" = "1h";
 "2." = "2.";
 "7d" = "7d";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) bejegyzés";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "Szűrőlista szerb, montenegrói, horvát és bosnyák nyelvű webhelyekhez.";
 "A filter list with this name already exists." = "Már létezik ilyen nevű szűrőlista.";
 "A filter list with this URL already exists in wBlock." = "Már létezik ilyen URL-ű szűrőlista a wBlockban.";
@@ -340,7 +334,6 @@
 "Keep All" = "Összes megtartása";
 "Keeps the app in portrait even if the device is rotated." = "Álló helyzetben tartja az appot akkor is, ha elforgatod a készüléket.";
 "Languages: %@" = "Nyelvek: %@";
-"Languages: \\(languageSummary)" = "Nyelvek: \\(languageSummary)";
 "last updated %@" = "utoljára frissítve: %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "A(z) %d. sor nem érvényes szűrőszabály.";
@@ -366,7 +359,6 @@
 "Next" = "Következő";
 "next" = "következő";
 "Next: %@" = "Következő: %@";
-"Next: \\(compactStatusLine)" = "Következő: \\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "Nem találhatók speciális szabályok, a szűrőmotor törlése";
 "No background run recorded" = "Nincs rögzített háttérfutás";
 "No Content Available" = "Nincs elérhető tartalom";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "Beállítások → Alkalmazások → Safari → Bővítmények";
 "Setup Instructions" = "Beállítási útmutató";
 "Show Enabled Only" = "Csak az engedélyezettek";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "Előnézet megjelenítése (\\(formatFileSize(previewLength)) / \\(formatFileSize(script.content.count)))";
 "Site Settings" = "Webhelybeállítások";
 "Size:" = "Méret:";
 "Skipped overlapping apply request" = "Skipped overlapping apply request";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "Automatikus frissítés: %@";
 "That doesn't look like a filter list." = "Ez nem úgy néz ki, mint egy szűrőlista.";
 "That name is already used by another filter list." = "Ezt a nevet már használja egy másik szűrőlista.";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "A(z) \\(bypassScript.name) felhasználói szkripthez szükséges ez: \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "Title is required." = "A név megadása kötelező.";
 "Too many pending tasks" = "Túl sok függő feladat";
 "Trace" = "Nyomkövetés";
-"Trust: \\(trust.capitalized)" = "Megbízhatóság: \\(trust.capitalized)";
 "Unable to access shared container" = "Nem érhető el a megosztott konténer";
 "Unapplied Filter Changes" = "Nem alkalmazott szűrőmódosítások";
 "Unavailable" = "Nem érhető el";
@@ -570,7 +559,6 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "Updating disabled sites..." = "Letiltott webhelyek frissítése...";
 "Updating…" = "Frissítés…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "URL minták (\\(script.matches.count))";
 "URLs" = "URL-ek";
 "Use existing iCloud setup?" = "Meglévő iCloud-beállítás használata?";
 "Use iCloud Setup" = "iCloud beállítás használata";
@@ -587,8 +575,6 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "Userstyles" = "Felhasználói stílusok";
 "v%@" = "v%@";
 "Version %@" = "Verzió %@";
-"Version \\(filter.version)" = "Verzió \\(filter.version)";
-"Version \\(script.version)" = "Verzió \\(script.version)";
 "Vietnamese adblock filter list." = "Vietnami hirdetésblokkoló szűrőlista.";
 "Delete Script" = "Szkript törlése";
 "Delete Style" = "Stílus törlése";
@@ -602,7 +588,6 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "wBlock" = "wBlock";
 "wBlock filter update started." = "wBlock filter update started.";
 "wBlock will fetch and enable the script automatically." = "A wBlock automatikusan letölti és engedélyezi a szkriptet.";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "Találtunk egy meglévő wBlock konfigurációt az iCloudban (\\(remoteConfigUpdatedAtText)). Kihagyhatod a kezdő beállítást, és ezt használhatod.";
 "Web extension %@" = "Webes kiterjesztés %@";
 "Whitelist" = "Engedélyezőlista";
 "Whitelisted" = "Engedélyezőlistán";
@@ -1301,16 +1286,13 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "Edit Redirect" = "Átirányítás szerkesztése";
 "No Regex Redirects" = "Nincsenek regex átirányítások";
 "No Matching Redirects" = "Nincsenek egyező átirányítások";
-"Applied to Safari" = "Alkalmazva a Safariban";
+"Saved" = "Mentve";
 "Applying to Safari…" = "Alkalmazás a Safariban…";
-"Apply Now" = "Alkalmazás most";
 "Unapplied Changes" = "Nem alkalmazott módosítások";
 "Apply pending filter and redirect changes to Safari." = "A függőben lévő szűrő- és átirányítási módosítások alkalmazása a Safariban.";
-"Changes apply automatically, or apply now to force a rebuild." = "A módosítások automatikusan érvényesülnek, vagy az Alkalmazás most gombbal azonnal újraépítheted őket.";
 "Filtering is paused" = "A szűrés szünetel";
 "Resume filtering to apply redirect rules in Safari." = "Folytasd a szűrést az átirányítási szabályok Safariban való alkalmazásához.";
 "Could not save redirect rules" = "Az átirányítási szabályok mentése sikertelen";
-"Safari Redirects" = "Safari átirányítások";
 "Safari Address Bar" = "Safari címsor";
 "Safari default" = "Safari alapértelmezett";
 "Search Engine" = "Keresőmotor";
@@ -1349,3 +1331,26 @@ Az újbóli engedélyezésükhöz tilts le más nagy szűrőket, majd alkalmazd 
 "Total" = "Összesen";
 "URL Patterns" = "URL-minták";
 "Applies To" = "Hatály";
+"Same Match Pattern" = "Azonos illesztési minta";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "Ezek az átirányítások ugyanazt a mintát használják. Egy illeszkedő URL-t csak az egyik irányíthat át.";
+"Delete List?" = "Lista törlése?";
+"Delete Script?" = "Szkript törlése?";
+"Delete Style?" = "Stílus törlése?";
+"Delete \"%@\"? This removes the list and cannot be undone." = "Törlöd ezt: „%@”? Ez eltávolítja a listát, és nem vonható vissza.";
+"Delete \"%@\"? This removes the script and cannot be undone." = "Törlöd ezt: „%@”? Ez eltávolítja a szkriptet, és nem vonható vissza.";
+"Delete \"%@\"? This removes the style and cannot be undone." = "Törlöd ezt: „%@”? Ez eltávolítja a stílust, és nem vonható vissza.";
+"Priority" = "Prioritás";
+"Priority %d" = "Prioritás: %d";
+"Higher numbers run first (1–999)." = "A nagyobb számok futnak először (1–999).";
+"Prefix" = "Előtag";
+"Suffix" = "Utótag";
+"Both" = "Mindkettő";
+"Search redirect type" = "Keresési átirányítás típusa";
+"Default Engine" = "Alapértelmezett motor";
+"Keyword Search" = "Kulcsszavas keresés";
+"Keyword" = "Kulcsszó";
+"Keyword (e.g. wiki)" = "Kulcsszó (pl. wiki)";
+"Keyword position" = "Kulcsszó helye";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "Átirányítja a Safari címsorából indított kereséseket, amelyek a kulcsszóval kezdődnek vagy végződnek (például wiki kifejezés vagy kifejezés wiki). A kulcsszavas szabályok alapértelmezett prioritása 10, így elsőbbséget élveznek az általános keresőmotor-átirányítással szemben.";
+"Pick a site to fill the keyword and search URL, or enter your own." = "Válassz egy webhelyet a kulcsszó és a keresési URL kitöltéséhez, vagy add meg a sajátodat.";
+"This keyword search redirect is already added." = "Ez a kulcsszavas keresési átirányítás már hozzá van adva.";

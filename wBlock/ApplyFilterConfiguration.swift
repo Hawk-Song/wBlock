@@ -33,4 +33,27 @@ extension ApplyFilterConfiguration {
         result.insert(current[index], at: anchor.map { $0 + 1 } ?? 0)
         return result
     }
+
+    /// Baseline configurations after a full auto-update rebuild from `compiled`, kept in
+    /// `current` order while ignoring header-derived renames on custom lists.
+    static func adopting(_ compiled: [FilterList], in current: [FilterList]) -> [Self] {
+        let compiledByID = Dictionary(compiled.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return current.compactMap { list -> Self? in
+            guard var applied = compiledByID[list.id] else { return nil }
+            if !applied.hasUserProvidedName { applied.name = list.name }
+            return Self(applied)
+        }
+    }
+}
+
+enum ApplyRetryPolicy {
+    /// Returns true when tapping Retry or Try Again after a failed run must
+    /// re-run `resumeBlocking()` instead of reloading targets against a paused
+    /// state that was rolled back to empty rules.
+    static func shouldResumeOnRetry(
+        failedDuringResume: Bool,
+        pausedComponents: BlockingPauseComponents
+    ) -> Bool {
+        failedDuringResume && !pausedComponents.isEmpty
+    }
 }

@@ -31,17 +31,11 @@
 "%d/%d" = "%d/%d";
 "(%@ rules)" = "（%@ 条规则）";
 "%@ rules" = "%@ 条规则";
-"(\\(sourceCount.formatted()) source rules)" = "(\\(sourceCount.formatted()) 条源规则)";
 "(pending)" = "(待处理)";
 "1." = "1.";
 "1h" = "1小时";
 "2." = "2.";
 "7d" = "7天";
-"\\(filteredEntries.count) entries" = "\\(filteredEntries.count) 个条目";
-"\\(index + 1)." = "\\(index + 1).";
-"\\(Int(refreshProgress * 100))%" = "\\(Int(refreshProgress * 100))%";
-"\\(level.emoji) \\(level.localizedName)" = "\\(level.emoji) \\(level.localizedName)";
-"\\(progressPercentage)%" = "\\(progressPercentage)%";
 "A filter list for websites in Serbian, Montenegrin, Croatian, and Bosnian." = "塞尔维亚语、黑山语、克罗地亚语和波斯尼亚语网站的过滤器列表。";
 "A filter list with this name already exists." = "具有该名称的过滤器列表已存在。";
 "A filter list with this URL already exists in wBlock." = "wBlock 中已存在使用此 URL 的过滤器列表。";
@@ -340,7 +334,6 @@
 "Keep All" = "全部保留";
 "Keeps the app in portrait even if the device is rotated." = "即使旋转设备，也保持应用为竖屏。";
 "Languages: %@" = "语言：%@";
-"Languages: \\(languageSummary)" = "语言：\\(languageSummary)";
 "last updated %@" = "上次更新 %@";
 "Latvian List" = "Latvian List";
 "Line %d isn’t a valid filter rule." = "第 %d 行不是有效的过滤规则。";
@@ -366,7 +359,6 @@
 "Next" = "下一步";
 "next" = "下一个";
 "Next: %@" = "下次：%@";
-"Next: \\(compactStatusLine)" = "下次：\\(compactStatusLine)";
 "No advanced rules found, clearing filter engine" = "未找到高级规则，正在清除过滤器引擎";
 "No background run recorded" = "没有记录到后台运行";
 "No Content Available" = "无可用内容";
@@ -477,7 +469,6 @@
 "Settings → Apps → Safari → Extensions" = "设置 → 应用 → Safari → 扩展";
 "Setup Instructions" = "设置说明";
 "Show Enabled Only" = "仅显示已启用项";
-"Showing preview (\\(formatFileSize(previewLength)) of \\(formatFileSize(script.content.count)))" = "显示预览 (\\(formatFileSize(previewLength)) / \\(formatFileSize(script.content.count)))";
 "Site Settings" = "网站设置";
 "Size:" = "大小：";
 "Skipped overlapping apply request" = "已跳过重叠的应用请求";
@@ -529,7 +520,6 @@
 "Auto-update: %@" = "自动更新：%@";
 "That doesn't look like a filter list." = "这看起来不像一个过滤器列表。";
 "That name is already used by another filter list." = "该名称已被其他过滤器列表使用。";
-"The \\(bypassScript.name) userscript requires the \\(filterName)" = "\\(bypassScript.name) 用户脚本需要 \\(filterName)";
 "The following filters were automatically disabled:
 
 %@
@@ -550,7 +540,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Title is required." = "必须填写名称。";
 "Too many pending tasks" = "待处理任务过多";
 "Trace" = "跟踪";
-"Trust: \\(trust.capitalized)" = "信任度：\\(trust.capitalized)";
 "Unable to access shared container" = "无法访问共享容器";
 "Unapplied Filter Changes" = "未应用的过滤器更改";
 "Unavailable" = "不可用";
@@ -570,7 +559,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Updating disabled sites..." = "正在更新已禁用的网站...";
 "Updating…" = "正在更新…";
 "URL" = "URL";
-"URL Patterns (\\(script.matches.count))" = "URL 模式 (\\(script.matches.count))";
 "URLs" = "URL";
 "Use existing iCloud setup?" = "使用现有的 iCloud 设置？";
 "Use iCloud Setup" = "使用 iCloud 设置";
@@ -587,8 +575,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Userstyles" = "用户样式";
 "v%@" = "v%@";
 "Version %@" = "版本 %@";
-"Version \\(filter.version)" = "版本 \\(filter.version)";
-"Version \\(script.version)" = "版本 \\(script.version)";
 "Vietnamese adblock filter list." = "越南广告拦截过滤器列表。";
 "Delete Script" = "删除脚本";
 "Delete Style" = "删除样式";
@@ -602,7 +588,6 @@ To re-enable these filters, disable other large filters and apply changes again.
 "wBlock" = "wBlock";
 "wBlock filter update started." = "wBlock 过滤器更新已开始。";
 "wBlock will fetch and enable the script automatically." = "wBlock 会自动获取并启用该脚本。";
-"We found an existing wBlock configuration in iCloud (\\(remoteConfigUpdatedAtText)). You can skip onboarding and use that instead." = "我们在 iCloud (\\(remoteConfigUpdatedAtText)) 中找到现有的 wBlock 配置。你可以跳过引导并直接使用它。";
 "Web extension %@" = "网页扩展 %@";
 "Whitelist" = "允许列表";
 "Whitelisted" = "已允许";
@@ -1301,16 +1286,13 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Edit Redirect" = "编辑重定向";
 "No Regex Redirects" = "无正则重定向";
 "No Matching Redirects" = "无匹配的重定向";
-"Applied to Safari" = "已应用到 Safari";
+"Saved" = "已保存";
 "Applying to Safari…" = "正在应用到 Safari…";
-"Apply Now" = "立即应用";
 "Unapplied Changes" = "未应用的更改";
 "Apply pending filter and redirect changes to Safari." = "将待处理的过滤器和重定向更改应用到 Safari。";
-"Changes apply automatically, or apply now to force a rebuild." = "更改会自动应用，也可点击“立即应用”强制重新构建。";
 "Filtering is paused" = "过滤已暂停";
 "Resume filtering to apply redirect rules in Safari." = "恢复过滤以在 Safari 中应用重定向规则。";
 "Could not save redirect rules" = "无法保存重定向规则";
-"Safari Redirects" = "Safari 重定向";
 "Safari Address Bar" = "Safari 地址栏";
 "Safari default" = "Safari 默认";
 "Search Engine" = "搜索引擎";
@@ -1349,6 +1331,29 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Total" = "总计";
 "URL Patterns" = "网址模式";
 "Applies To" = "应用于";
+"Same Match Pattern" = "匹配模式相同";
+"These redirects use the same match pattern. Only one can redirect a matching URL." = "这些重定向规则使用相同的匹配模式。只有一条规则可以重定向匹配的网址。";
+"Delete List?" = "删除列表？";
+"Delete Script?" = "删除脚本？";
+"Delete Style?" = "删除样式？";
+"Delete \"%@\"? This removes the list and cannot be undone." = "要删除“%@”吗？这将移除该列表且无法撤销。";
+"Delete \"%@\"? This removes the script and cannot be undone." = "要删除“%@”吗？这将移除该脚本且无法撤销。";
+"Delete \"%@\"? This removes the style and cannot be undone." = "要删除“%@”吗？这将移除该样式且无法撤销。";
+"Priority" = "优先级";
+"Priority %d" = "优先级 %d";
+"Higher numbers run first (1–999)." = "数值越大越优先（1–999）。";
+"Prefix" = "前缀";
+"Suffix" = "后缀";
+"Both" = "两者皆可";
+"Search redirect type" = "搜索重定向类型";
+"Default Engine" = "默认搜索引擎";
+"Keyword Search" = "关键词搜索";
+"Keyword" = "关键词";
+"Keyword (e.g. wiki)" = "关键词（例如 wiki）";
+"Keyword position" = "关键词位置";
+"Redirects Safari address-bar searches that begin or end with the keyword (for example, wiki query or query wiki). Keyword rules default to priority 10 so they take precedence over a general search-engine redirect." = "当 Safari 地址栏搜索以该关键词开头或结尾时（例如 wiki 词条 或 词条 wiki）自动跳转。关键词规则默认优先级为 10，因此会优先于常规搜索引擎重定向。";
+"Pick a site to fill the keyword and search URL, or enter your own." = "选择网站以自动填充关键词和搜索 URL，或自行输入。";
+"This keyword search redirect is already added." = "此关键词搜索重定向已添加。";
 
 /* Video Downloader */
 "Downloads" = "下载";
@@ -1455,5 +1460,3 @@ To re-enable these filters, disable other large filters and apply changes again.
 "Allow wBlock to add images to Photos in Settings." = "请在系统设置中允许 wBlock 将图片添加到“照片”。";
 "The page image has been saved to your Photos library." = "网页长图已保存到您的“照片”图库。";
 "Could not save this image to Photos." = "无法将此图片保存到“照片”。";
-
-

@@ -71,6 +71,16 @@ enum SafariExtensionSetupSupport {
         return results
     }
 
+    // Some simulator runtimes include SafariServices but cannot launch its
+    // ContentBlockerLoader. A confirmed off switch is not a loader failure.
+    static func simulatorLoaderUnavailable(_ states: [ContentBlockerSlotState]) -> Bool {
+        #if targetEnvironment(simulator)
+        !states.isEmpty && states.allSatisfy { $0.rawIsEnabled == nil }
+        #else
+        false
+        #endif
+    }
+
     static func allContentBlockersEnabled(forPlatform platform: Platform = currentPlatform) async -> Bool {
         let states = await contentBlockerSlotStates(forPlatform: platform)
         guard !states.isEmpty else { return false }
@@ -94,13 +104,18 @@ enum SafariExtensionSetupSupport {
         if #available(iOS 26.2, *) {
             SFSafariSettings.openExtensionsSettings(
                 forIdentifiers: [scriptsExtensionIdentifier]
-            ) { _ in }
+            ) { error in
+                guard error != nil else { return }
+                Task { @MainActor in
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
             return
         }
 
-        if let url = URL(string: "App-prefs:SAFARI&path=EXTENSIONS") {
-            UIApplication.shared.open(url)
-        } else if let url = URL(string: "App-prefs:") {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
         }
         #endif

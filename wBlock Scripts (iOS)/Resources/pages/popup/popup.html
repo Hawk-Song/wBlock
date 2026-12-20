@@ -131,8 +131,8 @@
                 </div>
             </div>
             <div class="button-row">
-                <button id="zapper-activate" class="btn btn-primary" type="button" data-i18n="popup_button_activate">Activate</button>
                 <button id="zapper-clear" class="btn btn-secondary" type="button" disabled data-i18n="popup_button_clear">Clear</button>
+                <button id="zapper-activate" class="btn btn-primary" type="button" data-i18n="popup_button_activate">Activate</button>
             </div>
             <button id="zapper-rules-toggle" class="disclosure" type="button" aria-expanded="false" aria-controls="zapper-rules-panel">
                 <span data-i18n="popup_rules">Rules</span>
@@ -159,6 +159,12 @@
                     <span class="slider" aria-hidden="true"></span>
                 </label>
             </div>
+        </div>
+
+        <div id="youtube-quality" class="section" hidden>
+            <div class="label section-label" data-i18n="popup_youtube_quality">YouTube video quality</div>
+            <label class="toggle-row"><span data-i18n="popup_youtube_wifi">Wi-Fi or Ethernet</span><select id="youtubeWifi"></select></label>
+            <label class="toggle-row"><span data-i18n="popup_youtube_mobile">Cellular or hotspot</span><select id="youtubeMobile"></select></label>
         </div>
 
         <div id="videos-section" class="section">

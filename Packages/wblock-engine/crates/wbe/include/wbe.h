@@ -51,6 +51,8 @@ uint32_t wbe_output_version(void);
  * Each list may provide text or a UTF-8 file path. The plan owns its inputs.
  * cancel may be NULL. */
 WbePlan *wbe_plan_new(const char *request_json, const WbeCancel *cancel);
+/* Measured slot sizes [{"rules":r,"bytes":b},..] in target order, or NULL. Owned by the plan. */
+const char *wbe_plan_measured_slots_json(const WbePlan *plan);
 /* When the packing exceeds the limits, these return the capacity JSON
  * {"rules":L,"bytes":B,"slots":[{"rules":r,"bytes":b},..]} (slots in target
  * order) and the message for it; otherwise NULL. An over-capacity plan still
@@ -93,13 +95,16 @@ void wbe_bytes_free(uint8_t *bytes, size_t len);
 
 /* Maps the engine at offset in the file at path; replace the file by rename, never write it in place. */
 WbeEngine *wbe_engine_open(const char *path, size_t offset);
-/* PagePayload JSON: {"hide":[..],"procedural":[..],"scriptlets":[[name,args..],..],"generichide":bool}.
+/* PagePayload JSON: {"hide":[..],"procedural":[..],"scriptlets":[[name,args..],..],"generichide":bool,"urlScoped":bool}.
    top_url is NULL for a top frame, else the page embedding the frame (for `name>>` scriptlets). */
 char *wbe_engine_lookup(const WbeEngine *engine, const char *url, const char *top_url);
 void wbe_engine_free(WbeEngine *engine);
 
 /* Registrable domain (eTLD+1) of host, or NULL for a public suffix; free with wbe_string_free. */
 char *wbe_registrable_domain(const char *host);
+
+/* Lowercase ASCII (punycode) form of host, or NULL if invalid; free with wbe_string_free. */
+char *wbe_ascii_domain(const char *host);
 
 /* ParsedLine JSON for one filter line, for the rule editor. */
 char *wbe_classify_line(const char *line);
