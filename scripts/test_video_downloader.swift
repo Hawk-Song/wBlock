@@ -26,14 +26,22 @@ private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: St
 @main
 @MainActor
 struct VideoDownloaderSuite {
-    static func main() throws {
+    static func main() async throws {
         testURLValidatorAndDeepLinks()
         try testM3U8Parser()
         try testAESDecryptor()
         try testPendingQueue()
         try testDownloadManagerLifecycleAndPersistence()
         try testConcatenationAndMPEGTSDemuxer()
-        print("PASS: video downloader suite (6 sections)")
+        testCookiePolicyAndWebPageVideoParser()
+        testMediaDescriptorAndEnginePlanner()
+        try testDASHManifestParser()
+        try testHLSMultiAudioAndSubtitles()
+        try await testAdaptiveHostConcurrencyGovernor()
+        try await testExtractorRegistryAndURLRefresher()
+        try testCobaltExternalBridgeAndBackgroundStrategy()
+        testWebVTTSubtitleParser()
+        print("PASS: video downloader suite (14 sections)")
     }
 
     // MARK: - 1. URL Validator & Deep-Link Codec
@@ -407,5 +415,476 @@ struct VideoDownloaderSuite {
         expect(demuxed.audioFormatDescription != nil, "demux builds CMAudioFormatDescription from ADTS")
         expectEqual(demuxed.audioSamples.count, 1, "demux extracts 1 AAC audio sample")
         expectEqual(demuxed.audioSamples[0].data, Data([0xDE, 0xAD, 0xBE, 0xEF]), "demux strips 7-byte ADTS header to raw AAC payload")
+    }
+
+    // MARK: - 7. Cookie Scope Policy, Direct-Media Classifier & WebPageVideoParser
+
+    private static func testCookiePolicyAndWebPageVideoParser() {
+        // Direct media vs webpage URL classification
+        expect(VideoDownloadURLValidator.looksLikeDirectMediaURL("https://cdn.example.com/clip.mp4"), "mp4 is direct media")
+        expect(VideoDownloadURLValidator.looksLikeDirectMediaURL("https://cdn.example.com/live/index.m3u8"), "m3u8 is direct media")
+        expect(VideoDownloadURLValidator.looksLikeDirectMediaURL("https://cdn.example.com/stream?format=mp4"), "query format=mp4 is direct media")
+        expect(!VideoDownloadURLValidator.looksLikeDirectMediaURL("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "YouTube watch page is webpage")
+        expect(!VideoDownloadURLValidator.looksLikeDirectMediaURL("https://www.bilibili.com/video/BV1xx411c7mD"), "Bilibili page is webpage")
+
+        // Same-site cookie attachment policy
+        expect(
+            VideoDownloadURLValidator.shouldAttachCookie(
+                to: URL(string: "https://media.example.com/v.mp4")!,
+                sourcePageURL: "https://www.example.com/watch/1",
+                fallbackHost: nil
+            ),
+            "allows cookies across subdomains of same registrable domain"
+        )
+        expect(
+            !VideoDownloadURLValidator.shouldAttachCookie(
+                to: URL(string: "https://evil.other-domain.net/v.mp4")!,
+                sourcePageURL: "https://www.example.com/watch/1",
+                fallbackHost: nil
+            ),
+            "blocks cookie leakage to third-party domains"
+        )
+        expect(
+            !VideoDownloadURLValidator.shouldAttachCookie(
+                to: URL(string: "http://www.example.com/v.mp4")!,
+                sourcePageURL: "https://www.example.com/watch/1",
+                fallbackHost: nil
+            ),
+            "blocks HTTPS-to-HTTP cookie downgrade"
+        )
+
+        // Deep-link URL strips cookieHeader while pending queue preserves it
+        let authReq = VideoDownloadRequest(
+            title: "Auth Video",
+            downloadURL: "https://www.example.com/private.mp4",
+            sourcePageURL: "https://www.example.com/watch/9",
+            cookieHeader: "session=secret\r\nInjected: bad"
+        )
+        let normAuth = authReq.normalized()!
+        expectEqual(normAuth.cookieHeader, "session=secret Injected: bad", "sanitizes CR/LF from cookie header")
+        let deepURL = VideoDownloadLink.appURL(for: authReq)!
+        let parsedFromDeep = VideoDownloadLink.parse(deepURL)!
+        expect(parsedFromDeep.cookieHeader == nil, "deep link strips cookieHeader")
+        expect(!deepURL.absoluteString.contains("secret"), "deep link URL never contains cookie value")
+
+        // WebPageVideoParser payload normalization & cookie matching
+        let rawPayload: [String: Any] = [
+            "pageUrl": "https://watch.example.com/v/7",
+            "pageTitle": "Parsed Page Title",
+            "videos": [
+                [
+                    "id": "v1",
+                    "title": "Parsed Video",
+                    "downloadUrl": "https://cdn.example.com/1080.mp4",
+                    "audioUrl": "https://cdn.example.com/audio.m4a",
+                    "poster": "https://cdn.example.com/thumb.jpg",
+                    "format": "MP4",
+                    "qualityList": [
+                        ["label": "1080p", "downloadUrl": "https://cdn.example.com/1080.mp4", "audioUrl": "https://cdn.example.com/audio.m4a", "format": "MP4"],
+                        ["label": "720p", "downloadUrl": "https://cdn.example.com/720.m3u8", "format": "HLS"],
+                        ["label": "Bad", "downloadUrl": "javascript:alert(1)", "format": "MP4"],
+                    ],
+                ],
+                [
+                    "title": "Blocked",
+                    "downloadUrl": "blob:https://watch.example.com/abc",
+                ],
+            ],
+        ]
+        let parsedVideos = WebPageVideoParser.parsePayload(
+            rawPayload,
+            fallbackPageURL: URL(string: "https://watch.example.com/v/7"),
+            userAgent: "ParserUA/1.0"
+        )
+        expectEqual(parsedVideos.count, 1, "filters out non-HTTP blob video")
+        expectEqual(parsedVideos[0].qualityList.count, 2, "filters out javascript: quality entry")
+        let reqFromParsed = parsedVideos[0].toDownloadRequest(selectedQuality: parsedVideos[0].qualityList[1])
+        expectEqual(reqFromParsed.downloadURL, "https://cdn.example.com/720.m3u8", "quality selection overrides URL")
+        expect(reqFromParsed.audioURL == nil, "HLS quality clears separate audioURL")
+
+        let cookieDomain = HTTPCookie(properties: [
+            .domain: ".example.com",
+            .path: "/",
+            .name: "sid",
+            .value: "xyz",
+            .secure: "TRUE",
+        ])!
+        let cookieOther = HTTPCookie(properties: [
+            .domain: "other.net",
+            .path: "/",
+            .name: "leak",
+            .value: "no",
+        ])!
+        let matchedHeader = WebPageVideoParser.cookieHeader(
+            for: URL(string: "https://cdn.example.com/1080.mp4")!,
+            from: [cookieDomain, cookieOther]
+        )
+        expectEqual(matchedHeader, "sid=xyz", "matches secure subdomain cookie and excludes other domains")
+        let downgradedHeader = WebPageVideoParser.cookieHeader(
+            for: URL(string: "http://cdn.example.com/1080.mp4")!,
+            from: [cookieDomain]
+        )
+        expect(downgradedHeader == nil, "does not emit secure cookie for plaintext HTTP URL")
+    }
+
+    // MARK: - 8. MediaDescriptor & VideoEnginePlanner
+
+    private static func testMediaDescriptorAndEnginePlanner() {
+        expect(VideoDownloadURLValidator.looksLikeDASHURL("https://cdn.example.com/vod/stream.mpd?sig=1"), "detect .mpd")
+        expect(VideoDownloadURLValidator.looksLikeDASHURL("https://cdn.example.com/play?format=mpd"), "detect query format=mpd")
+        expect(VideoDownloadURLValidator.looksLikeDirectMediaURL("https://cdn.example.com/vod/stream.mpd"), "mpd is direct media")
+        expect(!VideoDownloadURLValidator.looksLikeDASHURL("https://cdn.example.com/clip.mp4"), "mp4 is not DASH")
+
+        expect(VideoEnginePlanner.appleNativeVideoCodecScore("avc1.640028") > VideoEnginePlanner.appleNativeVideoCodecScore("hvc1.1.6.L93"), "H.264 scores highest")
+        expect(VideoEnginePlanner.appleNativeVideoCodecScore("hvc1.1.6.L93") > VideoEnginePlanner.appleNativeVideoCodecScore("av01.0.08M.08"), "HEVC scores above AV1")
+        expectEqual(VideoEnginePlanner.appleNativeVideoCodecScore("vp09.00.41.08"), 0, "VP9 is non-native")
+        expect(VideoEnginePlanner.appleNativeAudioCodecScore("mp4a.40.2") > VideoEnginePlanner.appleNativeAudioCodecScore("opus"), "AAC scores above Opus")
+
+        expectEqual(VideoEnginePlanner.languageMatchScore("en-US", preferred: "en_us"), 3, "exact language match")
+        expectEqual(VideoEnginePlanner.languageMatchScore("zh-Hans", preferred: "zh"), 2, "primary subtag match")
+        expectEqual(VideoEnginePlanner.languageMatchScore("ja", preferred: "en"), 0, "non-matching language")
+
+        let mpdPlan = VideoEnginePlanner.plan(
+            url: URL(string: "https://cdn.example.com/manifest")!,
+            contentType: "application/dash+xml",
+            preferredAudioLanguage: "ja"
+        )
+        if case .dash(_, let lang) = mpdPlan {
+            expectEqual(lang, "ja", "plan preserves preferred audio language")
+        } else {
+            fail("expected .dash plan for application/dash+xml")
+        }
+    }
+
+    // MARK: - 9. MPEG-DASH Manifest Parser (SegmentTemplate, SegmentList, SegmentBase, DRM & XXE)
+
+    private static func testDASHManifestParser() throws {
+        expectEqual(DASHDurationParser.parseISO8601("PT1H2M3.5S"), 3723.5, "ISO8601 HMS duration")
+        expectEqual(DASHDurationParser.parseISO8601("PT45S"), 45.0, "ISO8601 seconds duration")
+        expect(DASHDurationParser.parseISO8601("not-a-duration") == nil, "invalid ISO8601 returns nil")
+
+        let baseURL = URL(string: "https://cdn.example.com/vod/stream.mpd")!
+        let timelineMPD = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <MPD type="static" mediaPresentationDuration="PT12S">
+          <BaseURL>media/</BaseURL>
+          <Period duration="PT12S">
+            <AdaptationSet mimeType="video/mp4" contentType="video">
+              <SegmentTemplate timescale="1000" initialization="$RepresentationID$/init.mp4" media="$RepresentationID$/seg-$Number%04d$.m4s" startNumber="1">
+                <SegmentTimeline>
+                  <S t="0" d="4000" r="2"/>
+                </SegmentTimeline>
+              </SegmentTemplate>
+              <Representation id="v_av1_4k" codecs="av01.0.12M.08" width="3840" height="2160" bandwidth="8000000"/>
+              <Representation id="v_avc_1080" codecs="avc1.640028" width="1920" height="1080" bandwidth="4000000"/>
+            </AdaptationSet>
+            <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="en">
+              <Role value="main"/>
+              <SegmentTemplate timescale="1000" duration="4000" startNumber="1" initialization="a_en/init.m4a" media="a_en/seg-$Number$.m4s"/>
+              <Representation id="a_en" codecs="mp4a.40.2" bandwidth="128000"/>
+            </AdaptationSet>
+            <AdaptationSet mimeType="audio/mp4" contentType="audio" lang="ja">
+              <SegmentTemplate timescale="1000" duration="4000" startNumber="1" initialization="a_ja/init.m4a" media="a_ja/seg-$Number$.m4s"/>
+              <Representation id="a_ja" codecs="mp4a.40.2" bandwidth="192000"/>
+            </AdaptationSet>
+            <AdaptationSet mimeType="text/vtt" contentType="text" lang="ja">
+              <Representation id="sub_ja"><BaseURL>subs/ja.vtt</BaseURL></Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+        let manifest = try DASHManifestParser.parse(timelineMPD, baseURL: baseURL)
+        expectEqual(manifest.videoRepresentations.count, 2, "parsed 2 DASH video reps")
+        expectEqual(manifest.audioRepresentations.count, 2, "parsed 2 DASH audio reps")
+        expectEqual(manifest.subtitleRepresentations.count, 1, "parsed 1 DASH subtitle rep")
+
+        let bestVideo = manifest.preferredVideoRepresentation(preferAppleNative: true)
+        expectEqual(bestVideo?.id, "v_avc_1080", "Apple-native H.264 1080p preferred over AV1 4K")
+        expectEqual(bestVideo?.initializationURL?.absoluteString, "https://cdn.example.com/vod/media/v_avc_1080/init.mp4", "expanded init template")
+        expectEqual(bestVideo?.segments.count, 3, "SegmentTimeline r=2 produces 3 segments")
+        expectEqual(bestVideo?.segments[0].url.absoluteString, "https://cdn.example.com/vod/media/v_avc_1080/seg-0001.m4s", "zero-padded %04d segment URL")
+
+        let jaAudio = manifest.preferredAudioRepresentation(preferredLanguage: "ja")
+        expectEqual(jaAudio?.id, "a_ja", "selects requested Japanese audio track")
+        expectEqual(jaAudio?.segments.count, 3, "duration template produces 3 audio segments")
+
+        let defaultAudio = manifest.preferredAudioRepresentation(preferredLanguage: nil)
+        expectEqual(defaultAudio?.id, "a_en", "Role=main English audio selected by default")
+
+        let jaSub = manifest.preferredSubtitleRepresentation(preferredLanguage: "ja")
+        expectEqual(jaSub?.segments.first?.url.absoluteString, "https://cdn.example.com/vod/media/subs/ja.vtt", "subtitle URL resolved")
+
+        // SegmentList + byteRange test
+        let listMPD = """
+        <MPD type="static" mediaPresentationDuration="PT8S">
+          <Period>
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="list1" codecs="avc1.64001F" height="720" bandwidth="1500000">
+                <SegmentList timescale="1000" duration="4000">
+                  <Initialization sourceURL="init.mp4" range="0-799"/>
+                  <SegmentURL media="part1.m4s" mediaRange="800-1599"/>
+                  <SegmentURL media="part2.m4s"/>
+                </SegmentList>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+        let listManifest = try DASHManifestParser.parse(listMPD, baseURL: baseURL)
+        expectEqual(listManifest.videoRepresentations.first?.initializationRange?.httpRangeHeaderValue, "bytes=0-799", "DASH init range parsed")
+        expectEqual(listManifest.videoRepresentations.first?.segments.first?.byteRange?.httpRangeHeaderValue, "bytes=800-1599", "DASH segment range parsed")
+
+        // DRM rejection test
+        let drmMPD = """
+        <MPD type="static" mediaPresentationDuration="PT10S">
+          <Period>
+            <AdaptationSet mimeType="video/mp4">
+              <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+              <Representation id="v1" codecs="avc1.640028"><BaseURL>enc.mp4</BaseURL></Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """
+        do {
+            _ = try DASHManifestParser.parse(drmMPD, baseURL: baseURL)
+            fail("DRM-only MPD should throw drmProtected")
+        } catch let err as DASHParserError {
+            expectEqual(err, .drmProtected, "DRM-only MPD throws .drmProtected")
+        }
+
+        // XXE / DOCTYPE rejection test
+        let xxeMPD = "<!DOCTYPE mpd [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><MPD>&xxe;</MPD>"
+        do {
+            _ = try DASHManifestParser.parse(xxeMPD, baseURL: baseURL)
+            fail("XXE DOCTYPE MPD must be rejected")
+        } catch let err as DASHParserError {
+            expectEqual(err, .invalidXML, "XXE MPD throws .invalidXML")
+        }
+    }
+
+    // MARK: - 10. HLS Multi-Audio Language & Subtitle Renditions
+
+    private static func testHLSMultiAudioAndSubtitles() throws {
+        let hlsMaster = """
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="aud_en.m3u8"
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Japanese",LANGUAGE="ja",DEFAULT=NO,AUTOSELECT=YES,URI="aud_ja.m3u8"
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="sub_en.m3u8"
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Chinese",LANGUAGE="zh-Hans",DEFAULT=NO,URI="sub_zh.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=3840x2160,CODECS="av01.0.08M.08,mp4a.40.2",AUDIO="aud",SUBTITLES="subs"
+        4k_av1.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud",SUBTITLES="subs"
+        1080p_h264.m3u8
+        """
+        let parsed = try M3U8PlaylistParser.parse(hlsMaster, baseURL: URL(string: "https://cdn.example.com/hls/master.m3u8")!)
+        guard case .master(let master) = parsed else { fail("expected HLS master playlist") }
+        expectEqual(master.subtitleRenditions.count, 2, "parsed 2 HLS subtitle renditions")
+
+        let preferred = master.preferredVariant
+        expectEqual(preferred?.uri.lastPathComponent, "1080p_h264.m3u8", "HLS prefers Apple-native H.264 variant over AV1")
+        let jaAud = preferred.flatMap { master.preferredAudioRendition(for: $0, preferredLanguage: "ja") }
+        expectEqual(jaAud?.uri?.lastPathComponent, "aud_ja.m3u8", "HLS selects requested Japanese audio rendition")
+        let zhSub = preferred.flatMap { master.preferredSubtitleRendition(for: $0, preferredLanguage: "zh") }
+        expectEqual(zhSub?.uri?.lastPathComponent, "sub_zh.m3u8", "HLS selects requested Chinese subtitle rendition")
+    }
+
+    // MARK: - 11. Adaptive Host Concurrency Governor
+
+    private static func testAdaptiveHostConcurrencyGovernor() async throws {
+        let gov = VideoHostConcurrencyGovernor()
+        expectEqual(await gov.currentLimit(for: "cdn.example.com", defaultMax: 6), 6, "initial limit equals defaultMax")
+
+        await gov.recordRateLimit(host: "cdn.example.com", retryAfterSeconds: 0.05)
+        expectEqual(await gov.currentLimit(for: "cdn.example.com", defaultMax: 6), 3, "429 halves limit 6 -> 3")
+
+        await gov.recordRateLimit(host: "cdn.example.com", retryAfterSeconds: 0.05)
+        expectEqual(await gov.currentLimit(for: "cdn.example.com", defaultMax: 6), 1, "second 429 halves limit 3 -> 1")
+
+        try await Task.sleep(nanoseconds: 70_000_000)
+        try await gov.acquire(host: "cdn.example.com", maxLimit: 6)
+        await gov.release(host: "cdn.example.com")
+
+        for _ in 0..<8 {
+            await gov.recordSuccess(host: "cdn.example.com")
+        }
+        expectEqual(await gov.currentLimit(for: "cdn.example.com", defaultMax: 6), 2, "8 consecutive successes recover limit 1 -> 2")
+        await gov.reset()
+    }
+
+    // MARK: - 12. Pluggable Extractor Registry & Expired-URL Refresher Selection
+
+    private struct MockFailingExtractor: VideoStreamExtracting {
+        let id = "mock-fail"
+        let priority = 5
+        func canHandle(url: URL) -> Bool { true }
+        func extract(url: URL, timeoutSeconds: TimeInterval) async throws -> [SniffedWebVideo] {
+            throw WebPageVideoParserError.noVideosFound
+        }
+    }
+
+    private final class MockCountingExtractor: VideoStreamExtracting, @unchecked Sendable {
+        let id = "mock-ok"
+        let priority = 15
+        private let lock = NSLock()
+        private var _calls = 0
+        var calls: Int { lock.lock(); defer { lock.unlock() }; return _calls }
+        private func incrementCalls() {
+            lock.lock()
+            _calls += 1
+            lock.unlock()
+        }
+        func canHandle(url: URL) -> Bool { true }
+        func extract(url: URL, timeoutSeconds: TimeInterval) async throws -> [SniffedWebVideo] {
+            incrementCalls()
+            return [SniffedWebVideo(
+                id: "v1",
+                title: "Extracted Clip",
+                downloadURL: "https://cdn.example.com/fresh_1080.mp4",
+                audioURL: "https://cdn.example.com/fresh_a.m4a",
+                format: "MP4",
+                qualityList: [
+                    SniffedVideoQuality(label: "1080p", downloadURL: "https://cdn.example.com/fresh_1080.mp4", audioURL: "https://cdn.example.com/fresh_a.m4a", format: "MP4"),
+                    SniffedVideoQuality(label: "720p", downloadURL: "https://cdn.example.com/fresh_720.mp4", format: "MP4"),
+                ]
+            )]
+        }
+    }
+
+    private static func testExtractorRegistryAndURLRefresher() async throws {
+        let okExt = MockCountingExtractor()
+        let registry = VideoExtractorRegistry(extractors: [MockFailingExtractor(), okExt], cacheTTL: 60)
+
+        let first = try await registry.extract(urlString: "https://watch.example.com/v/99")
+        expectEqual(first.count, 1, "registry falls back from failing extractor to next priority")
+        expectEqual(okExt.calls, 1, "mock extractor called once")
+
+        let cached = try await registry.extract(urlString: "https://watch.example.com/v/99")
+        expectEqual(cached.count, 1, "registry returns cached result")
+        expectEqual(okExt.calls, 1, "TTL cache avoided second invocation")
+
+        _ = try await registry.extract(urlString: "https://watch.example.com/v/99", bypassCache: true)
+        expectEqual(okExt.calls, 2, "bypassCache forces fresh extraction")
+
+        let staleItem = VideoDownloadItem(
+            taskKey: "k1",
+            title: "Clip",
+            downloadURL: "https://cdn.example.com/old_720.mp4",
+            sourcePageURL: "https://watch.example.com/v/99",
+            qualityLabel: "720p",
+            fileName: "clip.mp4"
+        )
+        let refreshed = DefaultVideoURLRefresher.selectMatchingCredentials(from: first, for: staleItem)
+        expectEqual(refreshed?.downloadURL, "https://cdn.example.com/fresh_720.mp4", "refresher matches exact quality label 720p")
+    }
+
+    // MARK: - 13. Cobalt Provider, External Engine Bridge & Background Strategy
+
+    private static func testCobaltExternalBridgeAndBackgroundStrategy() throws {
+        expect(CobaltVideoProvider.validatedEndpointURL(from: "https://cobalt.example.com/") != nil, "https Cobalt endpoint accepted")
+        expect(CobaltVideoProvider.validatedEndpointURL(from: "http://127.0.0.1:9000/") != nil, "localhost Cobalt endpoint accepted")
+        expect(CobaltVideoProvider.validatedEndpointURL(from: "http://insecure.example.com/") == nil, "plaintext remote HTTP Cobalt rejected")
+        expect(CobaltVideoProvider.validatedEndpointURL(from: "javascript:alert(1)") == nil, "javascript scheme rejected")
+
+        let pageURL = URL(string: "https://social.example.com/post/42")!
+        let tunnelJSON = Data(#"{"status":"tunnel","url":"https://cobalt.example.com/dl/video.mp4","filename":"clip.mp4"}"#.utf8)
+        let tunnelOut = CobaltVideoProvider.parseResponse(tunnelJSON, sourcePageURL: pageURL)
+        expectEqual(tunnelOut.count, 1, "Cobalt tunnel response parsed")
+        expectEqual(tunnelOut[0].downloadURL, "https://cobalt.example.com/dl/video.mp4", "Cobalt tunnel URL extracted")
+
+        let pickerJSON = Data(#"{"status":"picker","picker":[{"type":"photo","url":"https://x/a.jpg"},{"type":"video","url":"https://x/v.mp4","thumb":"https://x/t.jpg"}]}"#.utf8)
+        let pickerOut = CobaltVideoProvider.parseResponse(pickerJSON, sourcePageURL: pageURL)
+        expectEqual(pickerOut.count, 1, "Cobalt picker skips photos and keeps video")
+        expectEqual(pickerOut[0].posterURL, "https://x/t.jpg", "Cobalt picker extracts thumb")
+
+        expectEqual(ExternalDownloadProcessHelper.parseProgressFraction(from: "[download]  42.5% of 100MiB"), 0.425, "yt-dlp progress parsed")
+        expect(ExternalDownloadProcessHelper.parseProgressFraction(from: "no percent here") == nil, "non-progress line returns nil")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wblock-cookie-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cookieFile = ExternalDownloadProcessHelper.writeEphemeralCookieFile(cookieHeader: "sid=secret; theme=dark", host: "example.com", in: dir)
+        expect(cookieFile != nil, "ephemeral cookie file created")
+        if let cookieFile {
+            let perms = (try FileManager.default.attributesOfItem(atPath: cookieFile.path)[.posixPermissions] as? Int) ?? 0
+            expectEqual(perms & 0o777, 0o600, "ephemeral cookie file has strict 0600 permissions")
+            let contents = try String(contentsOf: cookieFile, encoding: .utf8)
+            expect(contents.contains(".example.com\tTRUE\t/\tTRUE\t0\tsid\tsecret"), "Netscape cookie format valid")
+        }
+
+        let ytdlpJSON = Data("""
+        {
+          "id": "yt123",
+          "title": "YTDLP Clip",
+          "thumbnail": "https://img.example.com/t.jpg",
+          "formats": [
+            {"url": "https://cdn.example.com/4k_av1.mp4", "vcodec": "av01.0.12M.08", "acodec": "none", "height": 2160, "ext": "mp4", "tbr": 8000.0},
+            {"url": "https://cdn.example.com/1080_h264.mp4", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "ext": "mp4", "tbr": 4000.0},
+            {"url": "https://cdn.example.com/audio_opus.webm", "vcodec": "none", "acodec": "opus", "abr": 160.0},
+            {"url": "https://cdn.example.com/audio_aac.m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128.0}
+          ]
+        }
+        """.utf8)
+        let ytdlpOut = ExternalVideoExtractor.parseYTDLPJSON(ytdlpJSON, fallbackPageURL: pageURL)
+        expectEqual(ytdlpOut.count, 1, "yt-dlp JSON parsed")
+        expectEqual(ytdlpOut[0].downloadURL, "https://cdn.example.com/1080_h264.mp4", "yt-dlp prefers Apple-native H.264 over AV1")
+        expectEqual(ytdlpOut[0].audioURL, "https://cdn.example.com/audio_aac.m4a", "yt-dlp pairs AAC audio over Opus")
+
+        expect(VideoBackgroundStrategy.shouldUseBackgroundSession(streamKind: .progressive, expectedBytes: 50 * 1024 * 1024, hasSeparateAudio: false, preferBackground: true), "large single MP4 uses background session when opted in")
+        expect(!VideoBackgroundStrategy.shouldUseBackgroundSession(streamKind: .dash, expectedBytes: 50 * 1024 * 1024, hasSeparateAudio: false, preferBackground: true), "DASH never routed to system URLSession background")
+        expect(!VideoBackgroundStrategy.shouldUseBackgroundSession(streamKind: .progressive, expectedBytes: 50 * 1024 * 1024, hasSeparateAudio: false, preferBackground: false), "background disabled when preferBackground=false")
+    }
+
+    // MARK: - 14. WebVTT Subtitle Parser & Active Cue Lookup
+
+    private static func testWebVTTSubtitleParser() {
+        let vtt = """
+        WEBVTT
+
+        1
+        00:00:01.000 --> 00:00:03.500 align:center
+        <v Speaker>Hello <b>World</b> &amp; Friends!</v>
+
+        00:05.000 --> 00:07.250
+        Second Cue Line 1
+        Second Cue Line 2
+        """
+        let cues = WebVTTSubtitleParser.parse(vtt)
+        expectEqual(cues.count, 2, "parsed 2 WebVTT cues")
+        expectEqual(cues[0].text, "Hello World & Friends!", "strips VTT tags and decodes entities")
+        expectEqual(WebVTTSubtitleParser.activeCueText(in: cues, at: 0.5), nil, "no cue before start")
+        expectEqual(WebVTTSubtitleParser.activeCueText(in: cues, at: 2.0), "Hello World & Friends!", "finds first active cue")
+        expectEqual(WebVTTSubtitleParser.activeCueText(in: cues, at: 4.0), nil, "no cue in gap")
+        expectEqual(WebVTTSubtitleParser.activeCueText(in: cues, at: 6.0), "Second Cue Line 1\nSecond Cue Line 2", "finds second multiline cue")
+
+        // Verify standalone VideoPlaybackMedia + Download->Playback bridge + Sniffer prefs isolation.
+        let localVideo = URL(fileURLWithPath: "/tmp/demo.mp4")
+        let localSub = URL(fileURLWithPath: "/tmp/demo.vtt")
+        let media = VideoPlaybackMedia(title: "Standalone Clip", subtitle: "local", videoURL: localVideo, subtitleURL: localSub, initialPlaybackRate: 9.0)
+        expectEqual(media.initialPlaybackRate, VideoPlaybackRatePolicy.maxRate, "playback rate clamped safely")
+        expect(media.isLocalFile, "file URL detected as local media")
+        expectEqual(VideoPlaybackRatePolicy.formatted(1.25), "1.25×", "rate formatted cleanly")
+        expectEqual(VideoPlaybackRatePolicy.formatted(2.0), "2×", "integer rate formatted cleanly")
+
+        let dlItem = VideoDownloadItem(
+            taskKey: "bridge-key",
+            title: "Bridged Video",
+            downloadURL: "https://cdn.example.com/bridged.mp4",
+            sourceHost: "cdn.example.com",
+            fileName: "bridged.mp4",
+            subtitleFileName: "bridged.vtt"
+        )
+        let bridgedMedia = dlItem.makePlaybackMedia(fileURL: localVideo, subtitleURL: localSub)
+        expectEqual(bridgedMedia.title, "Bridged Video", "bridge maps download title to playback media")
+        expectEqual(bridgedMedia.subtitle, "cdn.example.com", "bridge maps host to playback subtitle")
+        expectEqual(bridgedMedia.subtitleURL, localSub, "bridge preserves sidecar subtitle URL")
+
+        let testSuite = "wblock.test.sniffer.\(UUID().uuidString)"
+        VideoSnifferPreferences.setSnifferEnabled(false, groupIdentifier: testSuite)
+        expectEqual(VideoSnifferPreferences.isSnifferEnabled(groupIdentifier: testSuite), false, "VideoSnifferPreferences persists sniffer toggle")
+        VideoSnifferPreferences.setCobaltEnabled(true, groupIdentifier: testSuite)
+        VideoSnifferPreferences.setCobaltEndpointURL("https://cobalt.example.com/", groupIdentifier: testSuite)
+        expectEqual(VideoSnifferPreferences.isCobaltEnabled(groupIdentifier: testSuite), true, "VideoSnifferPreferences persists Cobalt toggle")
+        expectEqual(VideoSnifferPreferences.cobaltEndpointURL(groupIdentifier: testSuite), "https://cobalt.example.com/", "VideoSnifferPreferences persists Cobalt endpoint")
+        UserDefaults(suiteName: testSuite)?.removePersistentDomain(forName: testSuite)
     }
 }

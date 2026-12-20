@@ -138,11 +138,15 @@ private struct OfflineSavedPageWebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
-        webView.loadFileURL(fileURL, allowingReadAccessTo: fileURL)
+        context.coordinator.loadOfflineArchive(into: webView)
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        coordinator.cleanup()
+    }
 
     private static func makeConfiguration() -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
@@ -153,14 +157,56 @@ private struct OfflineSavedPageWebView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let allowedFileURL: URL
+        let sourceFileURL: URL
+        private var allowedReadRoot: URL
+        private var extractedArchive: ExtractedSingleFileZArchive?
+        private var loadTask: Task<Void, Never>?
         @Binding var isLoading: Bool
         let onOpenExternalURL: (URL) -> Void
 
         init(fileURL: URL, isLoading: Binding<Bool>, onOpenExternalURL: @escaping (URL) -> Void) {
-            self.allowedFileURL = fileURL.standardizedFileURL
+            self.sourceFileURL = fileURL.standardizedFileURL
+            self.allowedReadRoot = fileURL.standardizedFileURL
             self._isLoading = isLoading
             self.onOpenExternalURL = onOpenExternalURL
+        }
+
+        func loadOfflineArchive(into webView: WKWebView) {
+            loadTask?.cancel()
+            let fileURL = sourceFileURL
+            loadTask = Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                if let ruleList = await OfflineWebViewSecurity.blockRemoteSubresourcesRuleList() {
+                    webView.configuration.userContentController.add(ruleList)
+                }
+                guard !Task.isCancelled else { return }
+
+                let extracted = await Task.detached(priority: .userInitiated) { () -> ExtractedSingleFileZArchive? in
+                    guard SingleFileZArchiveExtractor.isSingleFileZArchive(at: fileURL) else { return nil }
+                    return try? SingleFileZArchiveExtractor.extractToTemporaryDirectory(from: fileURL)
+                }.value
+
+                guard !Task.isCancelled else {
+                    extracted?.cleanup()
+                    return
+                }
+
+                if let extracted {
+                    self.extractedArchive = extracted
+                    self.allowedReadRoot = extracted.directoryURL.standardizedFileURL
+                    webView.loadFileURL(extracted.indexHTMLURL, allowingReadAccessTo: extracted.directoryURL)
+                } else {
+                    self.allowedReadRoot = fileURL
+                    webView.loadFileURL(fileURL, allowingReadAccessTo: fileURL)
+                }
+            }
+        }
+
+        func cleanup() {
+            loadTask?.cancel()
+            loadTask = nil
+            extractedArchive?.cleanup()
+            extractedArchive = nil
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -177,8 +223,11 @@ private struct OfflineSavedPageWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let targetURL = navigationAction.request.url else { return .cancel }
-            if targetURL.isFileURL && targetURL.standardizedFileURL == allowedFileURL {
-                return .allow
+            if targetURL.isFileURL {
+                let candidate = targetURL.standardizedFileURL
+                if candidate == allowedReadRoot || candidate.path.hasPrefix(allowedReadRoot.path + "/") {
+                    return .allow
+                }
             }
             let scheme = targetURL.scheme?.lowercased() ?? ""
             if scheme == "about" || scheme == "data" || scheme == "blob" {
@@ -209,22 +258,68 @@ private struct OfflineSavedPageWebView: NSViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
-        webView.loadFileURL(fileURL, allowingReadAccessTo: fileURL)
+        context.coordinator.loadOfflineArchive(into: webView)
         return webView
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        coordinator.cleanup()
+    }
+
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let allowedFileURL: URL
+        let sourceFileURL: URL
+        private var allowedReadRoot: URL
+        private var extractedArchive: ExtractedSingleFileZArchive?
+        private var loadTask: Task<Void, Never>?
         @Binding var isLoading: Bool
         let onOpenExternalURL: (URL) -> Void
 
         init(fileURL: URL, isLoading: Binding<Bool>, onOpenExternalURL: @escaping (URL) -> Void) {
-            self.allowedFileURL = fileURL.standardizedFileURL
+            self.sourceFileURL = fileURL.standardizedFileURL
+            self.allowedReadRoot = fileURL.standardizedFileURL
             self._isLoading = isLoading
             self.onOpenExternalURL = onOpenExternalURL
+        }
+
+        func loadOfflineArchive(into webView: WKWebView) {
+            loadTask?.cancel()
+            let fileURL = sourceFileURL
+            loadTask = Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                if let ruleList = await OfflineWebViewSecurity.blockRemoteSubresourcesRuleList() {
+                    webView.configuration.userContentController.add(ruleList)
+                }
+                guard !Task.isCancelled else { return }
+
+                let extracted = await Task.detached(priority: .userInitiated) { () -> ExtractedSingleFileZArchive? in
+                    guard SingleFileZArchiveExtractor.isSingleFileZArchive(at: fileURL) else { return nil }
+                    return try? SingleFileZArchiveExtractor.extractToTemporaryDirectory(from: fileURL)
+                }.value
+
+                guard !Task.isCancelled else {
+                    extracted?.cleanup()
+                    return
+                }
+
+                if let extracted {
+                    self.extractedArchive = extracted
+                    self.allowedReadRoot = extracted.directoryURL.standardizedFileURL
+                    webView.loadFileURL(extracted.indexHTMLURL, allowingReadAccessTo: extracted.directoryURL)
+                } else {
+                    self.allowedReadRoot = fileURL
+                    webView.loadFileURL(fileURL, allowingReadAccessTo: fileURL)
+                }
+            }
+        }
+
+        func cleanup() {
+            loadTask?.cancel()
+            loadTask = nil
+            extractedArchive?.cleanup()
+            extractedArchive = nil
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -241,8 +336,11 @@ private struct OfflineSavedPageWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let targetURL = navigationAction.request.url else { return .cancel }
-            if targetURL.isFileURL && targetURL.standardizedFileURL == allowedFileURL {
-                return .allow
+            if targetURL.isFileURL {
+                let candidate = targetURL.standardizedFileURL
+                if candidate == allowedReadRoot || candidate.path.hasPrefix(allowedReadRoot.path + "/") {
+                    return .allow
+                }
             }
             let scheme = targetURL.scheme?.lowercased() ?? ""
             if scheme == "about" || scheme == "data" || scheme == "blob" {

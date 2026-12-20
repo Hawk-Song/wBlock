@@ -503,8 +503,8 @@ public enum PageSnapshotRenderer {
         )
     }
 
-    /// Renders a local SingleFile HTML archive into a continuous full-page vector PDF
-    /// inside an isolated, strictly offline WKWebView.
+    /// Renders a local SingleFile or SingleFileZ HTML archive into a continuous
+    /// full-page vector PDF inside an isolated, strictly offline WKWebView.
     @MainActor
     public static func renderContinuousPDF(
         htmlFileURL: URL,
@@ -518,25 +518,62 @@ public enum PageSnapshotRenderer {
         guard let rawData = try? Data(contentsOf: htmlFileURL), !rawData.isEmpty else {
             throw PageSnapshotError.invalidHTML
         }
-        let rawHTML = String(decoding: rawData, as: UTF8.self)
-        let preparedHTML = prepareHTMLForExport(rawHTML, hideFixedElements: hideFixedElements)
 
-        let tempFileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wblock-export-\(UUID().uuidString).html")
-        do {
-            try Data(preparedHTML.utf8).write(to: tempFileURL, options: .atomic)
-        } catch {
-            throw PageSnapshotError.invalidHTML
-        }
+        var cleanupURL: URL?
         defer {
-            try? FileManager.default.removeItem(at: tempFileURL)
+            if let cleanupURL {
+                try? FileManager.default.removeItem(at: cleanupURL)
+            }
+        }
+
+        let targetFileURL: URL
+        let readAccessRoot: URL
+        if SingleFileZArchiveExtractor.isSingleFileZArchive(rawData) {
+            let extracted: ExtractedSingleFileZArchive
+            do {
+                extracted = try SingleFileZArchiveExtractor.extractToTemporaryDirectory(from: rawData)
+            } catch {
+                throw PageSnapshotError.invalidHTML
+            }
+            cleanupURL = extracted.directoryURL
+            guard let indexData = try? Data(contentsOf: extracted.indexHTMLURL), !indexData.isEmpty else {
+                throw PageSnapshotError.invalidHTML
+            }
+            let preparedIndex = prepareHTMLForExport(
+                String(decoding: indexData, as: UTF8.self),
+                hideFixedElements: hideFixedElements
+            )
+            do {
+                try Data(preparedIndex.utf8).write(to: extracted.indexHTMLURL, options: .atomic)
+            } catch {
+                throw PageSnapshotError.invalidHTML
+            }
+            targetFileURL = extracted.indexHTMLURL
+            readAccessRoot = extracted.directoryURL
+        } else {
+            let rawHTML = String(decoding: rawData, as: UTF8.self)
+            let preparedHTML = prepareHTMLForExport(rawHTML, hideFixedElements: hideFixedElements)
+
+            let tempFileURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wblock-export-\(UUID().uuidString).html")
+            do {
+                try Data(preparedHTML.utf8).write(to: tempFileURL, options: .atomic)
+            } catch {
+                throw PageSnapshotError.invalidHTML
+            }
+            cleanupURL = tempFileURL
+            targetFileURL = tempFileURL
+            readAccessRoot = tempFileURL
         }
 
         let clampedWidth = max(minRenderWidth, min(maxRenderWidth, renderWidth.rounded()))
+        let ruleList = await OfflineWebViewSecurity.blockRemoteSubresourcesRuleList()
         let host = OfflineSnapshotWebViewHost(
-            allowedFileURL: tempFileURL,
+            targetFileURL: targetFileURL,
+            allowedReadRoot: readAccessRoot,
             renderWidth: clampedWidth,
-            hideFixedElements: hideFixedElements
+            hideFixedElements: hideFixedElements,
+            contentRuleList: ruleList
         )
         return try await host.renderContinuousPDF(timeoutSeconds: timeoutSeconds)
     }
@@ -633,7 +670,8 @@ public enum PageSnapshotRenderer {
 
 @MainActor
 private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
-    private let allowedFileURL: URL
+    private let targetFileURL: URL
+    private let allowedReadRoot: URL
     private let renderWidth: CGFloat
     private let hideFixedElements: Bool
     private let webView: WKWebView
@@ -641,14 +679,24 @@ private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var didTerminate = false
 
-    init(allowedFileURL: URL, renderWidth: CGFloat, hideFixedElements: Bool) {
-        self.allowedFileURL = allowedFileURL.standardizedFileURL
+    init(
+        targetFileURL: URL,
+        allowedReadRoot: URL,
+        renderWidth: CGFloat,
+        hideFixedElements: Bool,
+        contentRuleList: WKContentRuleList?
+    ) {
+        self.targetFileURL = targetFileURL.standardizedFileURL
+        self.allowedReadRoot = allowedReadRoot.standardizedFileURL
         self.renderWidth = renderWidth
         self.hideFixedElements = hideFixedElements
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        if let contentRuleList {
+            configuration.userContentController.add(contentRuleList)
+        }
 
         let initialFrame = CGRect(x: 0, y: 0, width: renderWidth, height: 900)
         self.webView = WKWebView(frame: initialFrame, configuration: configuration)
@@ -705,7 +753,7 @@ private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
                 self?.settleLoad(.failure(PageSnapshotError.timeout))
             }
-            self.webView.loadFileURL(self.allowedFileURL, allowingReadAccessTo: self.allowedFileURL)
+            self.webView.loadFileURL(self.targetFileURL, allowingReadAccessTo: self.allowedReadRoot)
         }
     }
 
@@ -762,7 +810,10 @@ private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
           }
         }
 
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.race([
+          new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+          new Promise(resolve => setTimeout(resolve, 180))
+        ]);
 
         const de = document.documentElement;
         const body = document.body;
@@ -842,8 +893,11 @@ private final class OfflineSnapshotWebViewHost: NSObject, WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
         guard let targetURL = navigationAction.request.url else { return .cancel }
-        if targetURL.isFileURL && targetURL.standardizedFileURL == allowedFileURL {
-            return .allow
+        if targetURL.isFileURL {
+            let candidate = targetURL.standardizedFileURL
+            if candidate == allowedReadRoot || candidate.path.hasPrefix(allowedReadRoot.path + "/") {
+                return .allow
+            }
         }
         let scheme = targetURL.scheme?.lowercased() ?? ""
         if scheme == "about" || scheme == "data" || scheme == "blob" {

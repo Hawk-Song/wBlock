@@ -1,13 +1,14 @@
 /**
  * wBlock SingleFile Page Archiver
  *
- * Self-contained, zero-dependency webpage archiver inspired by SingleFile.
- * Captures the live rendered DOM (including form state, canvas snapshots,
- * Shadow DOM, adopted stylesheets, CSSOM rules, same-origin iframes,
- * lazy-loaded images, fonts, icons, and inline/external CSS resources)
- * into a single self-contained offline HTML file.
+ * Full-featured webpage archiver powered by single-file-core (Hawk-Song/SingleFile),
+ * with cross-origin iframe capture (single-file-frames), document_start MAIN-world
+ * hooks (single-file-hooks-frames), SingleFileZ self-extracting ZIP compression,
+ * Mozilla Readability article mode, and a 3-tier Safari resource fetch pipeline
+ * (page fetch -> background fetch -> native Swift URLSession anti-hotlink fallback).
  *
- * Injected on-demand only when the user invokes Save Page or Save Selection.
+ * Injected on-demand into all frames when the user invokes Save Page, Selection,
+ * Reader Article, PDF, or Image capture.
  */
 (() => {
   "use strict";
@@ -30,42 +31,110 @@
     return;
   }
 
+  const OVERLAY_ROOT_ID = "wblock-singlefile-root";
+  const SINGLE_FILE_UI_CLASS = "single-file-ui-element";
+  const CONTENT_IPC_CHUNK_BYTES = 2 * 1024 * 1024;
+  const DEFAULT_MAX_RESOURCE_MB = 10;
+
+  const isTopFrame = (() => {
+    try {
+      return typeof window === "undefined" || window.top === undefined || window === window.top;
+    } catch {
+      return false;
+    }
+  })();
+
+  const bytesToBase64 = bytes => {
+    if (!bytes || bytes.length === 0) return "";
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, i + chunkSize);
+      parts.push(String.fromCharCode.apply(null, sub));
+    }
+    return btoa(parts.join(""));
+  };
+
+  const base64ToBytes = b64 => {
+    if (typeof b64 !== "string" || !b64) return new Uint8Array(0);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  };
+
+  // Sub-frames only install the lightweight frameFetch responder so single-file-core
+  // in the top frame can fetch same-origin/credentialed resources inside cross-origin iframes.
+  if (!isTopFrame) {
+    if (globalThis.__wblockSingleFileSubframeInstalled) {
+      return;
+    }
+    globalThis.__wblockSingleFileSubframeInstalled = true;
+
+    if (typeof browser !== "undefined" && browser.runtime && browser.runtime.onMessage) {
+      browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+        if (!message || message.method !== "singlefile.fetchFrame") return undefined;
+        if (!globalThis.frameId || globalThis.frameId !== message.frameId) return undefined;
+        const maxBytes = Math.min(20 * 1024 * 1024, Math.max(1024, Number(message.maxBytes) || 10 * 1024 * 1024));
+        (async () => {
+          try {
+            const resp = await fetch(message.url, {
+              credentials: "include",
+              cache: message.cache || "force-cache",
+              headers: message.headers || undefined,
+              referrerPolicy: "strict-origin-when-cross-origin"
+            });
+            const buf = await resp.arrayBuffer();
+            if (buf.byteLength > maxBytes) {
+              return { error: "Resource exceeds size limit" };
+            }
+            const headers = [];
+            if (resp.headers && typeof resp.headers.forEach === "function") {
+              resp.headers.forEach((value, name) => headers.push([name, value]));
+            }
+            return {
+              status: resp.status,
+              url: resp.url || message.url,
+              headers,
+              base64: bytesToBase64(new Uint8Array(buf)),
+              byteLength: buf.byteLength
+            };
+          } catch (error) {
+            return { error: String(error && error.message ? error.message : error) };
+          }
+        })().then(sendResponse, err => sendResponse({ error: String(err && err.message ? err.message : err) }));
+        return true;
+      });
+    }
+    return;
+  }
+
   if (globalThis.__wblockPageArchiverInstalled) {
     return;
   }
   globalThis.__wblockPageArchiverInstalled = true;
-
-  const OVERLAY_ROOT_ID = "wblock-singlefile-root";
-  const MAX_IMPORT_DEPTH = 8;
-  const MAX_IFRAME_DEPTH = 4;
-  const FETCH_CONCURRENCY = 6;
-  const DEFAULT_MAX_RESOURCE_BYTES = 10 * 1024 * 1024;
-  const DEFAULT_MAX_TOTAL_BYTES = 40 * 1024 * 1024;
 
   const DEFAULT_OPTIONS = Object.freeze({
     mode: "page",
     exportFormat: "html",
     removeScripts: true,
     removeHiddenElements: true,
+    removeUnusedStyles: true,
     removeAlternativeFonts: true,
     removeAlternativeImages: true,
     removeFrames: false,
     loadDeferredImages: true,
     compressHTML: true,
+    compressContent: false,
+    captureHooksEnabled: true,
     blockExternalRequests: true,
     insertInfobar: true,
     saveToApp: true,
     downloadInBrowser: true,
-    maxResourceSizeMB: 10
+    maxResourceSizeMB: DEFAULT_MAX_RESOURCE_MB
   });
-
-  const NON_RENDERED_TAGS = new Set([
-    "HTML", "HEAD", "BODY", "TITLE", "BASE", "LINK", "META", "STYLE",
-    "TEMPLATE", "SVG", "DEFS", "SYMBOL", "CLIPPATH", "MASK",
-    "LINEARGRADIENT", "RADIALGRADIENT", "PATTERN", "FILTER", "MARKER",
-    "STOP", "SOURCE", "TRACK", "OPTION", "OPTGROUP", "DATALIST",
-    "COL", "COLGROUP", "MAP", "AREA"
-  ]);
 
   const LAZY_SRC_ATTRS = [
     "data-src",
@@ -83,29 +152,29 @@
     "data-original-srcset"
   ];
 
-  const EXT_MIME_MAP = {
-    png: "image/png",
-    jpg: "image/jpeg",
-    jpeg: "image/jpeg",
-    gif: "image/gif",
-    webp: "image/webp",
-    avif: "image/avif",
-    svg: "image/svg+xml",
-    ico: "image/x-icon",
-    bmp: "image/bmp",
-    woff2: "font/woff2",
-    woff: "font/woff",
-    ttf: "font/ttf",
-    otf: "font/otf",
-    eot: "application/vnd.ms-fontobject",
-    css: "text/css",
-    mp4: "video/mp4",
-    webm: "video/webm",
-    mp3: "audio/mpeg"
-  };
+  const HTTP_PROTOCOLS = ["http:", "https:"];
+  const REFERRER_POLICIES = [
+    "no-referrer",
+    "no-referrer-when-downgrade",
+    "origin",
+    "origin-when-cross-origin",
+    "same-origin",
+    "strict-origin",
+    "strict-origin-when-cross-origin",
+    "unsafe-url"
+  ];
+  const DOWNGRADE_EMPTY_POLICIES = [
+    "no-referrer-when-downgrade",
+    "strict-origin",
+    "strict-origin-when-cross-origin"
+  ];
 
   let activeCapture = null;
   let activeOverlay = null;
+  let activeFetchOverride = null;
+  let activeMaxResourceBytes = DEFAULT_MAX_RESOURCE_MB * 1024 * 1024;
+  let activePageUrl = "";
+  let singleFileInitialized = false;
 
   const normalizeOptions = raw => {
     const src = raw && typeof raw === "object" ? raw : {};
@@ -113,83 +182,31 @@
     const rawExport = typeof src.exportFormat === "string" ? src.exportFormat.toLowerCase() : "html";
     const exportFormat = rawExport === "pdf" || rawExport === "image" ? rawExport : "html";
     const isNativeExport = exportFormat === "pdf" || exportFormat === "image";
+    const rawMode = typeof src.mode === "string" ? src.mode.toLowerCase() : "page";
+    const mode = rawMode === "selection" ? "selection" : rawMode === "reader" ? "reader" : "page";
     return {
-      mode: src.mode === "selection" ? "selection" : "page",
+      mode,
       exportFormat,
       removeScripts: src.removeScripts !== false,
       removeHiddenElements: src.removeHiddenElements !== false,
+      removeUnusedStyles: src.removeUnusedStyles !== false,
       removeAlternativeFonts: src.removeAlternativeFonts !== false,
       removeAlternativeImages: src.removeAlternativeImages !== false,
       removeFrames: src.removeFrames === true,
       loadDeferredImages: src.loadDeferredImages !== false,
       compressHTML: src.compressHTML !== false,
+      // SingleFileZ self-extracting ZIP is for HTML archival; direct PDF/Image handoffs keep raw HTML for speed.
+      compressContent: isNativeExport ? false : src.compressContent === true,
+      captureHooksEnabled: src.captureHooksEnabled !== false,
       blockExternalRequests: src.blockExternalRequests !== false,
       insertInfobar: src.insertInfobar !== false,
       saveToApp: isNativeExport ? true : src.saveToApp !== false,
       downloadInBrowser: isNativeExport ? false : src.downloadInBrowser === true,
-      maxResourceSizeMB: Number.isFinite(maxMB) && maxMB >= 1 && maxMB <= 25 ? maxMB : DEFAULT_OPTIONS.maxResourceSizeMB
+      autoOpenInApp: src.autoOpenInApp,
+      maxResourceSizeMB: Number.isFinite(maxMB) && maxMB >= 1 && maxMB <= 20 ? maxMB : DEFAULT_MAX_RESOURCE_MB,
+      zipScript: typeof src.zipScript === "string" ? src.zipScript : "",
+      zipWorkerScript: typeof src.zipWorkerScript === "string" ? src.zipWorkerScript : ""
     };
-  };
-
-  const isHttpUrl = raw => {
-    if (typeof raw !== "string") return false;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 8192) return false;
-    try {
-      const parsed = new URL(trimmed);
-      return parsed.protocol === "http:" || parsed.protocol === "https:";
-    } catch {
-      return false;
-    }
-  };
-
-  const resolveHttpUrl = (raw, baseUrl) => {
-    if (typeof raw !== "string") return null;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("#")) return null;
-    if (/^(?:data:|javascript:|mailto:|tel:|about:|blob:|cid:|chrome:|safari-web-extension:)/i.test(trimmed)) {
-      return null;
-    }
-    try {
-      const resolved = new URL(trimmed, baseUrl);
-      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
-      return resolved.href;
-    } catch {
-      return null;
-    }
-  };
-
-  const guessMimeType = (url, headerMime) => {
-    if (typeof headerMime === "string" && headerMime.trim()) {
-      const clean = headerMime.split(";")[0].trim().toLowerCase();
-      if (clean && clean !== "application/octet-stream" && clean !== "binary/octet-stream") {
-        return clean;
-      }
-    }
-    if (typeof url === "string") {
-      try {
-        const pathname = new URL(url).pathname;
-        const match = /\.([a-z0-9]{2,5})$/i.exec(pathname);
-        if (match) {
-          const ext = match[1].toLowerCase();
-          if (EXT_MIME_MAP[ext]) return EXT_MIME_MAP[ext];
-        }
-      } catch {
-        // Ignore invalid URL
-      }
-    }
-    return "application/octet-stream";
-  };
-
-  const bytesToBase64 = bytes => {
-    if (!bytes || bytes.length === 0) return "";
-    const chunkSize = 0x8000;
-    const parts = [];
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const sub = bytes.subarray(i, i + chunkSize);
-      parts.push(String.fromCharCode.apply(null, sub));
-    }
-    return btoa(parts.join(""));
   };
 
   const sanitizeFilename = (rawTitle, pageUrl, now = new Date()) => {
@@ -221,22 +238,30 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
+  const escapeHtmlText = text => String(text || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
   const escapeHtmlComment = text => String(text || "").replace(/--!?>/g, "-- >").replace(/--/g, "- -");
 
-  const serializeDoctype = doctype => {
-    if (!doctype) return "<!DOCTYPE html>";
-    const name = doctype.name || "html";
-    const pub = doctype.publicId ? ` PUBLIC "${doctype.publicId}"` : "";
-    const sys = doctype.systemId
-      ? (doctype.publicId ? ` "${doctype.systemId}"` : ` SYSTEM "${doctype.systemId}"`)
-      : "";
-    return `<!DOCTYPE ${name}${pub}${sys}>`;
+  const resolveHttpUrl = (raw, baseUrl) => {
+    if (typeof raw !== "string") return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) return null;
+    if (/^(?:data:|javascript:|mailto:|tel:|about:|blob:|cid:|chrome:|safari-web-extension:)/i.test(trimmed)) {
+      return null;
+    }
+    try {
+      const resolved = new URL(trimmed, baseUrl);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
+      return resolved.href;
+    } catch {
+      return null;
+    }
   };
 
-  /**
-   * Parses an HTML srcset attribute safely even when image CDN URLs contain commas
-   * (e.g. Cloudinary/Imgix transforms like `https://cdn/w_800,q_auto/a.jpg 2x, ...`).
-   */
   const parseSrcset = raw => {
     if (typeof raw !== "string" || !raw.trim()) return [];
     const entries = [];
@@ -248,16 +273,14 @@
       while (index < len && /[\s,]/.test(input[index])) index += 1;
       if (index >= len) break;
 
-      let urlStart = index;
+      const urlStart = index;
       let url = "";
       let descriptor = "";
 
       if (input.slice(index, index + 5).toLowerCase() === "data:") {
-        // data: URI may contain one comma before the base64 payload, then whitespace before descriptor
         while (index < len && !/\s/.test(input[index])) index += 1;
         url = input.slice(urlStart, index);
-        const commaEnd = url.endsWith(",");
-        if (commaEnd) {
+        if (url.endsWith(",")) {
           url = url.slice(0, -1);
           entries.push({ url, descriptor: "" });
           continue;
@@ -283,9 +306,7 @@
       descriptor = input.slice(descStart, index).trim();
       if (index < len && input[index] === ",") index += 1;
 
-      if (url) {
-        entries.push({ url, descriptor });
-      }
+      if (url) entries.push({ url, descriptor });
     }
     return entries;
   };
@@ -305,7 +326,6 @@
         score = d <= targetDpr ? 1000 + d * 100 : 1000 - (d - targetDpr) * 50;
       } else if (widthMatch) {
         const w = parseInt(widthMatch[1], 10);
-        // Prefer sharp desktop/retina widths up to 1920px over oversized raw masters.
         score = w <= 1920 ? 10000 + w : Math.max(1, 10000 - (w - 1920));
       }
       if (score > bestScore) {
@@ -316,151 +336,582 @@
     return best;
   };
 
-  const splitTopLevelCommaList = value => {
-    const items = [];
-    let current = "";
-    let depth = 0;
-    let quote = null;
-    let escaped = false;
-    for (let i = 0; i < value.length; i += 1) {
-      const ch = value[i];
-      if (escaped) {
-        current += ch;
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        current += ch;
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        current += ch;
-        if (ch === quote) quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        current += ch;
-        continue;
-      }
-      if (ch === "(") {
-        depth += 1;
-        current += ch;
-        continue;
-      }
-      if (ch === ")") {
-        depth = Math.max(0, depth - 1);
-        current += ch;
-        continue;
-      }
-      if (ch === "," && depth === 0) {
-        if (current.trim()) items.push(current.trim());
-        current = "";
-        continue;
-      }
-      current += ch;
-    }
-    if (current.trim()) items.push(current.trim());
-    return items;
-  };
+  // ---------------------------------------------------------------------------
+  // 3-Tier Fetch Adapter for single-file-core (Page/Blob -> Background -> Native)
+  // ---------------------------------------------------------------------------
 
-  const fontCandidatePriority = item => {
-    const lower = item.toLowerCase();
-    if (/format\(\s*['"]?woff2['"]?\s*\)|\.woff2(?:[?#)'"\s]|$)/.test(lower)) return 100;
-    if (/format\(\s*['"]?woff['"]?\s*\)|\.woff(?:[?#)'"\s]|$)/.test(lower)) return 80;
-    if (/format\(\s*['"]?(?:truetype|opentype)['"]?\s*\)|\.(?:ttf|otf)(?:[?#)'"\s]|$)/.test(lower)) return 60;
-    if (/format\(\s*['"]?svg['"]?\s*\)|\.svg(?:[?#)'"\s]|$)/.test(lower)) return 30;
-    if (/format\(\s*['"]?embedded-opentype['"]?\s*\)|\.eot(?:[?#)'"\s]|$)/.test(lower)) return 10;
-    return 40;
-  };
-
-  /**
-   * Prunes redundant legacy font formats inside @font-face blocks when
-   * `removeAlternativeFonts` is enabled, preferring woff2 > woff > ttf/otf.
-   */
-  const optimizeFontFaces = cssText => {
-    if (typeof cssText !== "string" || !/@font-face\b/i.test(cssText)) return cssText;
-    return cssText.replace(/@font-face\s*\{([^{}]*)\}/gi, (fullMatch, body) => {
-      const optimizedBody = body.replace(/\bsrc\s*:\s*([^;]+)(;?)/gi, (declMatch, value, semi) => {
-        const items = splitTopLevelCommaList(value);
-        if (items.length <= 1) return declMatch;
-        const locals = [];
-        const remotes = [];
-        for (const item of items) {
-          if (/^local\s*\(/i.test(item)) {
-            locals.push(item);
-          } else if (/url\s*\(/i.test(item)) {
-            remotes.push(item);
+  const makeHeaders = rawHeaders => {
+    const map = new Map();
+    if (rawHeaders) {
+      if (Array.isArray(rawHeaders)) {
+        for (const pair of rawHeaders) {
+          if (Array.isArray(pair) && pair.length >= 2) {
+            map.set(String(pair[0]).toLowerCase(), String(pair[1]));
           }
         }
-        if (remotes.length <= 1) return declMatch;
-        remotes.sort((a, b) => fontCandidatePriority(b) - fontCandidatePriority(a));
-        const kept = [...locals, remotes[0]];
-        return `src:${kept.join(",")}${semi}`;
-      });
-      return `@font-face{${optimizedBody}}`;
-    });
-  };
-
-  /**
-   * Collapses safe inter-tag whitespace and strips non-header HTML comments
-   * while strictly preserving <pre>, <code>, <textarea>, <style>, and <script>.
-   */
-  const compressHtml = html => {
-    if (typeof html !== "string" || !html) return html;
-    const rawBlocks = [];
-    const placeholder = idx => `\u0000WBLOCK_RAW_${idx}\u0000`;
-
-    // Protect the leading DOCTYPE + SingleFile metadata comment if present.
-    let working = html.replace(/^(\s*(?:<!DOCTYPE[^>]*>\s*)?<!--[\s\S]*?-->)/i, m => {
-      const idx = rawBlocks.length;
-      rawBlocks.push(m);
-      return placeholder(idx);
-    });
-
-    // Protect whitespace-sensitive elements.
-    working = working.replace(/<(pre|code|textarea|style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, m => {
-      const idx = rawBlocks.length;
-      rawBlocks.push(m);
-      return placeholder(idx);
-    });
-
-    // Remove remaining HTML comments (excluding IE conditional comments just in case).
-    working = working.replace(/<!--(?![\s\S]*?\[if\b)[\s\S]*?-->/g, "");
-    // Collapse whitespace between tags when it contains a newline.
-    working = working.replace(/>\s*\n\s*</g, "><");
-    // Collapse runs of multiple spaces/newlines in text segments.
-    working = working.replace(/[ \t]{2,}/g, " ");
-
-    // Restore protected blocks.
-    working = working.replace(/\u0000WBLOCK_RAW_(\d+)\u0000/g, (_, idx) => rawBlocks[Number(idx)] || "");
-    return working.trim();
-  };
-
-  const runPool = async (items, concurrency, worker, isCancelled) => {
-    let cursor = 0;
-    const count = Math.max(1, Math.min(concurrency, items.length || 1));
-    const runners = [];
-    for (let i = 0; i < count; i += 1) {
-      runners.push((async () => {
-        while (cursor < items.length) {
-          if (isCancelled && isCancelled()) return;
-          const idx = cursor;
-          cursor += 1;
-          await worker(items[idx], idx);
+      } else if (typeof rawHeaders.forEach === "function") {
+        rawHeaders.forEach((value, name) => map.set(String(name).toLowerCase(), String(value)));
+      } else if (typeof rawHeaders === "object") {
+        for (const [k, v] of Object.entries(rawHeaders)) {
+          if (v !== undefined && v !== null) map.set(String(k).toLowerCase(), String(v));
         }
-      })());
+      }
     }
-    await Promise.all(runners);
+    if (typeof Headers === "function") {
+      try {
+        const h = new Headers();
+        for (const [k, v] of map.entries()) h.set(k, v);
+        return h;
+      } catch {
+        // Fall back to lightweight Headers-compatible object
+      }
+    }
+    return {
+      get: name => {
+        const val = map.get(String(name || "").toLowerCase());
+        return val === undefined ? null : val;
+      },
+      has: name => map.has(String(name || "").toLowerCase()),
+      forEach: cb => map.forEach((v, k) => cb(v, k))
+    };
   };
 
-  /**
-   * Creates an isolated Shadow DOM progress & completion toast on the page.
-   * Because the host element carries `id="wblock-singlefile-root"`, the archiver
-   * always excludes it from the captured HTML snapshot.
-   */
-  const createOverlay = (onCancel) => {
+  const isStylesheetReferrerEmpty = (url, { stylesheetURL, stylesheetReferrerPolicy } = {}) => {
+    if (!stylesheetURL) return false;
+    let sheetLoc;
+    let targetLoc;
+    try {
+      sheetLoc = new URL(stylesheetURL);
+      targetLoc = new URL(url, stylesheetURL);
+    } catch {
+      return false;
+    }
+    if (!HTTP_PROTOCOLS.includes(sheetLoc.protocol) || !HTTP_PROTOCOLS.includes(targetLoc.protocol)) {
+      return true;
+    }
+    let policy = "strict-origin-when-cross-origin";
+    String(stylesheetReferrerPolicy || "").split(",").forEach(part => {
+      const cleaned = part.trim().toLowerCase();
+      if (REFERRER_POLICIES.includes(cleaned)) policy = cleaned;
+    });
+    const downgrade = sheetLoc.protocol === "https:" && targetLoc.protocol !== "https:";
+    return policy === "no-referrer"
+      || (policy === "same-origin" && targetLoc.origin !== sheetLoc.origin)
+      || (downgrade && DOWNGRADE_EMPTY_POLICIES.includes(policy));
+  };
+
+  const makeMockResponseFromOverride = (url, res) => {
+    if (!res || res.ok === false) {
+      return {
+        status: Number(res && res.status) || 404,
+        url,
+        headers: makeHeaders(res && res.headers),
+        arrayBuffer: async () => new ArrayBuffer(0)
+      };
+    }
+    let bytes;
+    if (res.bytes instanceof Uint8Array) {
+      bytes = res.bytes;
+    } else if (typeof res.base64 === "string") {
+      bytes = base64ToBytes(res.base64);
+    } else if (typeof res.text === "string") {
+      bytes = typeof TextEncoder === "function"
+        ? new TextEncoder().encode(res.text)
+        : Uint8Array.from(Array.from(res.text, ch => ch.charCodeAt(0) & 0xff));
+    } else {
+      bytes = new Uint8Array(0);
+    }
+    const headersObj = Array.isArray(res.headers) ? res.headers : [];
+    const hasContentType = headersObj.some(p => Array.isArray(p) && String(p[0]).toLowerCase() === "content-type");
+    if (!hasContentType && res.mimeType) {
+      headersObj.push(["content-type", res.mimeType]);
+    }
+    return {
+      status: Number(res.status) || 200,
+      url: res.url || url,
+      headers: makeHeaders(headersObj),
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    };
+  };
+
+  const backgroundFetchResource = async (url, options = {}) => {
+    if (typeof browser === "undefined" || !browser.runtime || typeof browser.runtime.sendMessage !== "function") {
+      throw new Error("Background fetch unavailable");
+    }
+    const referer = options.referrer || activePageUrl || (typeof location !== "undefined" ? location.href : "");
+    const accept = options.headers && (options.headers.accept || options.headers.Accept);
+    const res = await browser.runtime.sendMessage({
+      action: "wblock:singlefile:fetchResource",
+      url,
+      referer,
+      accept: typeof accept === "string" ? accept : undefined,
+      maxBytes: activeMaxResourceBytes
+    });
+    if (!res || res.ok !== true || typeof res.base64 !== "string") {
+      throw new Error((res && res.error) || "Background resource fetch failed");
+    }
+    const bytes = base64ToBytes(res.base64);
+    const rawHeaders = Array.isArray(res.headers) ? res.headers.slice() : [];
+    if (res.mimeType && !rawHeaders.some(p => Array.isArray(p) && String(p[0]).toLowerCase() === "content-type")) {
+      rawHeaders.push(["content-type", res.mimeType]);
+    }
+    return {
+      status: Number(res.status) || 200,
+      url: res.url || url,
+      headers: makeHeaders(rawHeaders),
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    };
+  };
+
+  const coreFetch = async (url, options = {}) => {
+    if (typeof activeFetchOverride === "function") {
+      const res = await activeFetchOverride(url, options);
+      return makeMockResponseFromOverride(url, res);
+    }
+
+    const isBlobOrData = typeof url === "string" && /^(?:blob:|data:)/i.test(url);
+    const referrerPolicy = isStylesheetReferrerEmpty(url, options)
+      ? "no-referrer"
+      : (options.referrerPolicy || "strict-origin-when-cross-origin");
+
+    // Tier 1: Direct page fetch (handles blob: URLs, data: URLs, same-origin authenticated assets, and CORS-enabled CDNs).
+    if (typeof fetch === "function") {
+      try {
+        const fetchOpts = {
+          credentials: isBlobOrData ? "same-origin" : "include",
+          cache: options.cache || "force-cache",
+          referrerPolicy
+        };
+        if (options.headers && !isBlobOrData) {
+          fetchOpts.headers = options.headers;
+        }
+        const resp = await fetch(url, fetchOpts);
+        if (resp && resp.ok) {
+          return resp;
+        }
+        if (isBlobOrData) {
+          return resp;
+        }
+        // Retry once with no-referrer for strict anti-hotlink endpoints before background/native escalation.
+        if (resp && (resp.status === 401 || resp.status === 403 || resp.status === 404) && referrerPolicy !== "no-referrer") {
+          try {
+            const retryResp = await fetch(url, { ...fetchOpts, referrerPolicy: "no-referrer" });
+            if (retryResp && retryResp.ok) return retryResp;
+          } catch {
+            // Fall through to background fetch
+          }
+        }
+      } catch {
+        if (isBlobOrData) {
+          throw new Error("Unable to read blob/data resource");
+        }
+      }
+    }
+
+    // Tier 2 & 3: Privileged background fetch -> automatic Native Swift URLSession Referer fallback on 401/403/404.
+    return backgroundFetchResource(url, options);
+  };
+
+  const coreFrameFetch = async (url, options = {}) => {
+    if (typeof activeFetchOverride === "function") {
+      const res = await activeFetchOverride(url, options);
+      return makeMockResponseFromOverride(url, res);
+    }
+    if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function" && options.frameId) {
+      try {
+        const resp = await browser.runtime.sendMessage({
+          method: "singlefile.fetchFrame",
+          url,
+          frameId: options.frameId,
+          referrer: options.referrer,
+          headers: options.headers,
+          cache: options.cache,
+          maxBytes: activeMaxResourceBytes
+        });
+        if (resp && !resp.error && (typeof resp.base64 === "string" || Array.isArray(resp.array))) {
+          const bytes = typeof resp.base64 === "string"
+            ? base64ToBytes(resp.base64)
+            : new Uint8Array(resp.array);
+          return {
+            status: Number(resp.status) || 200,
+            url: resp.url || url,
+            headers: makeHeaders(resp.headers),
+            arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+          };
+        }
+      } catch {
+        // Fall through to coreFetch
+      }
+    }
+    return coreFetch(url, options);
+  };
+
+  const ensureSingleFileInitialized = sf => {
+    if (!sf || typeof sf.init !== "function") return;
+    if (!singleFileInitialized || typeof sf.SingleFile !== "function") {
+      sf.init({ fetch: coreFetch, frameFetch: coreFrameFetch });
+      singleFileInitialized = true;
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Selection Marking (compatible with single-file-core's `selected: true`)
+  // ---------------------------------------------------------------------------
+
+  const markSelectionForSingleFile = (doc, sfHelper) => {
+    const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
+    const selection = view && typeof view.getSelection === "function" ? view.getSelection() : null;
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return null;
+    }
+
+    const contentAttr = (sfHelper && sfHelper.SELECTED_CONTENT_ATTRIBUTE_NAME) || "data-single-file-selected-content";
+    const textAttr = (sfHelper && sfHelper.SELECTED_TEXT_ATTRIBUTE_NAME) || "data-single-file-selected-text";
+    const markedElements = new Set();
+    const selectedTextNodes = new Set();
+
+    const markNode = node => {
+      if (!node) return;
+      if (node.nodeType === 1) {
+        node.setAttribute(contentAttr, "");
+        markedElements.add(node);
+      } else if (node.nodeType === 3) {
+        selectedTextNodes.add(node);
+        if (node.parentElement) {
+          node.parentElement.setAttribute(contentAttr, "");
+          markedElements.add(node.parentElement);
+        }
+      }
+    };
+
+    const markParents = node => {
+      let cur = node && node.parentElement;
+      while (cur) {
+        cur.setAttribute(contentAttr, "");
+        markedElements.add(cur);
+        if (cur === doc.body || cur === doc.documentElement) break;
+        cur = cur.parentElement;
+      }
+    };
+
+    let selectionFound = false;
+    for (let r = 0; r < selection.rangeCount; r += 1) {
+      const range = selection.getRangeAt(r);
+      if (!range || range.collapsed || !range.commonAncestorContainer) continue;
+
+      if (typeof doc.createTreeWalker === "function") {
+        const walker = doc.createTreeWalker(range.commonAncestorContainer);
+        let inRange = false;
+        let finished = false;
+        while (!finished && walker.currentNode) {
+          const cur = walker.currentNode;
+          if (inRange || cur === range.startContainer || cur === range.endContainer) {
+            inRange = true;
+            if (range.startContainer !== range.endContainer || range.startOffset !== range.endOffset) {
+              selectionFound = true;
+              markNode(cur);
+            }
+          }
+          if (selectionFound && cur === range.startContainer) {
+            markParents(cur);
+          }
+          if (cur === range.endContainer) {
+            finished = true;
+          } else if (!walker.nextNode()) {
+            finished = true;
+          }
+        }
+        if (selectionFound && range.endContainer && range.endContainer.nodeType === 1 && range.endContainer.childNodes) {
+          const startOff = range.startContainer === range.endContainer ? range.startOffset : 0;
+          for (let off = startOff; off < range.endOffset; off += 1) {
+            const child = range.endContainer.childNodes[off];
+            if (!child) continue;
+            markNode(child);
+            if (child.querySelectorAll) {
+              child.querySelectorAll("*").forEach(markNode);
+            }
+          }
+        }
+      } else {
+        selectionFound = true;
+        markNode(range.commonAncestorContainer);
+        markParents(range.commonAncestorContainer);
+      }
+    }
+
+    if (!selectionFound) return null;
+
+    // Mark exact text node indices on elements containing partial unselected sibling text nodes.
+    markedElements.forEach(el => {
+      if (!el.childNodes) return;
+      const selectedIndexes = [];
+      let textIndex = 0;
+      let textFound = false;
+      let textSelected = false;
+      let unselectedTextFound = false;
+      const nodes = Array.from(el.childNodes).concat([null]);
+      for (const node of nodes) {
+        if (node && node.nodeType === 3) {
+          textFound = textFound || /\S/.test(node.data || node.nodeValue || "");
+          textSelected = textSelected || selectedTextNodes.has(node);
+        } else {
+          if (textFound) {
+            if (textSelected) selectedIndexes.push(textIndex);
+            else unselectedTextFound = true;
+            textIndex += 1;
+          }
+          textFound = false;
+          textSelected = false;
+        }
+      }
+      if (unselectedTextFound) {
+        el.setAttribute(textAttr, selectedIndexes.join(" "));
+      } else {
+        el.removeAttribute(textAttr);
+      }
+    });
+
+    return () => {
+      markedElements.forEach(el => {
+        try {
+          el.removeAttribute(contentAttr);
+          el.removeAttribute(textAttr);
+        } catch {
+          // Ignore detached elements
+        }
+      });
+    };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Mozilla Readability Article Extraction (Reader Mode)
+  // ---------------------------------------------------------------------------
+
+  const READER_STYLESHEET = `
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #1d1d1f;
+      --muted: #6e6e73;
+      --border: rgba(0, 0, 0, 0.12);
+      --code-bg: #f5f5f7;
+      --link: #0066cc;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #161618;
+        --fg: #f2f2f7;
+        --muted: #98989d;
+        --border: rgba(255, 255, 255, 0.16);
+        --code-bg: #242426;
+        --link: #4da3ff;
+      }
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+      font-size: 18px;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    main.wblock-reader-shell {
+      max-width: 740px;
+      margin: 0 auto;
+      padding: 36px 22px 64px;
+    }
+    header.wblock-reader-header {
+      margin-bottom: 28px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    header.wblock-reader-header h1 {
+      margin: 0 0 12px;
+      font-size: 1.85em;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .wblock-reader-meta {
+      font-size: 0.84em;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+    }
+    .wblock-reader-meta a {
+      color: var(--link);
+      text-decoration: none;
+      word-break: break-all;
+    }
+    article.wblock-reader-body img,
+    article.wblock-reader-body svg,
+    article.wblock-reader-body video,
+    article.wblock-reader-body figure {
+      max-width: 100%;
+      height: auto;
+    }
+    article.wblock-reader-body figure {
+      margin: 22px 0;
+    }
+    article.wblock-reader-body figcaption {
+      font-size: 0.84em;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+    article.wblock-reader-body a {
+      color: var(--link);
+    }
+    article.wblock-reader-body blockquote {
+      margin: 20px 0;
+      padding: 4px 16px;
+      border-left: 3px solid var(--border);
+      color: var(--muted);
+    }
+    article.wblock-reader-body pre {
+      background: var(--code-bg);
+      padding: 14px 16px;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-size: 0.85em;
+      line-height: 1.5;
+    }
+    article.wblock-reader-body code {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg);
+      padding: 0.12em 0.32em;
+      border-radius: 4px;
+      font-size: 0.88em;
+    }
+    article.wblock-reader-body pre code {
+      background: transparent;
+      padding: 0;
+    }
+    article.wblock-reader-body table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 20px 0;
+      font-size: 0.9em;
+    }
+    article.wblock-reader-body th,
+    article.wblock-reader-body td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+    }
+    article.wblock-reader-body hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 28px 0;
+    }
+  `;
+
+  const promoteLazyImagesInClone = (clonedDoc, baseUrl) => {
+    if (!clonedDoc || typeof clonedDoc.querySelectorAll !== "function") return;
+    const isPlaceholder = val => {
+      if (!val) return true;
+      const t = String(val).trim();
+      return !t || /^data:image\/(?:gif|svg\+xml|png);base64,/i.test(t) || /^about:blank$/i.test(t);
+    };
+    clonedDoc.querySelectorAll("img").forEach(img => {
+      img.removeAttribute("loading");
+      const rawSrc = img.getAttribute("src") || "";
+      if (isPlaceholder(rawSrc)) {
+        for (const attr of LAZY_SRC_ATTRS) {
+          const candidate = img.getAttribute(attr);
+          const resolved = resolveHttpUrl(candidate, baseUrl);
+          if (resolved) {
+            img.setAttribute("src", resolved);
+            break;
+          }
+        }
+      }
+      if (!img.getAttribute("srcset")) {
+        for (const attr of LAZY_SRCSET_ATTRS) {
+          const candidate = img.getAttribute(attr);
+          if (candidate) {
+            img.setAttribute("srcset", candidate);
+            break;
+          }
+        }
+      }
+    });
+  };
+
+  const extractReadableArticle = (doc, pageUrl) => {
+    const ReadabilityCtor = globalThis.Readability;
+    if (typeof ReadabilityCtor !== "function") {
+      const err = new Error("Readability module is unavailable.");
+      err.code = "READABILITY_UNAVAILABLE";
+      throw err;
+    }
+
+    const baseUrl = (doc && doc.baseURI) || pageUrl;
+    const clonedDoc = doc.cloneNode(true);
+    const toast = clonedDoc.getElementById && clonedDoc.getElementById(OVERLAY_ROOT_ID);
+    if (toast && toast.parentNode) toast.parentNode.removeChild(toast);
+    promoteLazyImagesInClone(clonedDoc, baseUrl);
+
+    const reader = new ReadabilityCtor(clonedDoc, { keepClasses: false });
+    const article = reader.parse();
+    if (!article || !article.content || !String(article.textContent || "").trim()) {
+      const err = new Error("No readable article content could be extracted from this page.");
+      err.code = "NOT_READABLE";
+      throw err;
+    }
+
+    const title = (article.title && article.title.trim()) || (doc.title && String(doc.title).trim()) || "Saved Article";
+    const metaParts = [];
+    if (article.siteName) metaParts.push(`<span>${escapeHtmlText(article.siteName)}</span>`);
+    if (article.byline) metaParts.push(`<span>${escapeHtmlText(article.byline)}</span>`);
+    if (article.publishedTime) {
+      const cleanDate = String(article.publishedTime).slice(0, 32);
+      metaParts.push(`<time>${escapeHtmlText(cleanDate)}</time>`);
+    }
+    if (pageUrl) {
+      let host = pageUrl;
+      try { host = new URL(pageUrl).hostname || pageUrl; } catch {}
+      metaParts.push(`<a href="${escapeHtmlText(pageUrl)}">${escapeHtmlText(host)}</a>`);
+    }
+
+    const langAttr = article.lang || (doc.documentElement && doc.documentElement.getAttribute && doc.documentElement.getAttribute("lang")) || "";
+    const dirAttr = article.dir || (doc.documentElement && doc.documentElement.getAttribute && doc.documentElement.getAttribute("dir")) || "";
+    const htmlLang = langAttr ? ` lang="${escapeHtmlText(langAttr)}"` : "";
+    const htmlDir = dirAttr ? ` dir="${escapeHtmlText(dirAttr)}"` : "";
+
+    const standaloneHtml = `<!DOCTYPE html>
+<html${htmlLang}${htmlDir}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtmlText(title)}</title>
+  <base href="${escapeHtmlText(baseUrl)}">
+  <style>${READER_STYLESHEET}</style>
+</head>
+<body>
+  <main class="wblock-reader-shell">
+    <header class="wblock-reader-header">
+      <h1>${escapeHtmlText(title)}</h1>
+      <div class="wblock-reader-meta">${metaParts.join("")}</div>
+    </header>
+    <article class="wblock-reader-body">${article.content}</article>
+  </main>
+</body>
+</html>`;
+
+    let readerDoc = null;
+    if (typeof DOMParser === "function") {
+      readerDoc = new DOMParser().parseFromString(standaloneHtml, "text/html");
+    }
+    return { article, title, standaloneHtml, readerDoc };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Overlay Toast (Shadow DOM, tagged with `single-file-ui-element` so core ignores it)
+  // ---------------------------------------------------------------------------
+
+  const createOverlay = onCancel => {
     if (typeof document === "undefined" || !document.documentElement) {
       return {
         update() {},
@@ -474,6 +925,7 @@
     }
     const host = document.createElement("div");
     host.id = OVERLAY_ROOT_ID;
+    host.className = SINGLE_FILE_UI_CLASS;
     host.setAttribute("data-wblock-internal", "1");
     host.style.cssText = "all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:auto;";
     const shadow = host.attachShadow ? host.attachShadow({ mode: "closed" }) : host;
@@ -642,7 +1094,7 @@
           fill.style.width = `${pct}%`;
         }
       },
-      showDone({ title, detail, buttons = [], autoDismissMs = 10000 }) {
+      showDone({ title, detail, buttons = [], autoDismissMs = 12000 }) {
         statusEl.textContent = title || "Page saved";
         subEl.textContent = detail || "";
         subEl.hidden = !detail;
@@ -681,11 +1133,19 @@
     return api;
   };
 
-  /**
-   * Triggers a foreground browser download via an ephemeral Blob URL.
-   */
-  const triggerBrowserDownload = (htmlString, filename) => {
-    const blob = new Blob([htmlString], { type: "text/html;charset=utf-8" });
+  // ---------------------------------------------------------------------------
+  // Foreground Download & Web Share (supports both UTF-8 HTML and binary SingleFileZ)
+  // ---------------------------------------------------------------------------
+
+  const makeArchiveBlob = payload => {
+    if (payload instanceof Uint8Array) {
+      return new Blob([payload], { type: "text/html" });
+    }
+    return new Blob([String(payload || "")], { type: "text/html;charset=utf-8" });
+  };
+
+  const triggerBrowserDownload = (payload, filename) => {
+    const blob = makeArchiveBlob(payload);
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = blobUrl;
@@ -714,98 +1174,16 @@
     }
   };
 
-  const triggerWebShare = async (htmlString, filename, title) => {
-    const file = new File([htmlString], filename, { type: "text/html;charset=utf-8" });
+  const triggerWebShare = async (payload, filename, title) => {
+    const type = payload instanceof Uint8Array ? "text/html" : "text/html;charset=utf-8";
+    const file = new File([payload], filename, { type });
     await navigator.share({ title: title || filename, files: [file] });
   };
 
-  /**
-   * Builds a WeakSet of nodes that must be retained when capturing the user's
-   * current selection (selected nodes, all their descendants, and all ancestors
-   * up to document.body so CSS rules and theme classes remain intact).
-   */
-  const collectSelectionKeepNodes = doc => {
-    const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
-    const selection = view && typeof view.getSelection === "function" ? view.getSelection() : null;
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-      return null;
-    }
+  // ---------------------------------------------------------------------------
+  // Core Capture Routine (powered by single-file-core)
+  // ---------------------------------------------------------------------------
 
-    const keep = new WeakSet();
-    const partialTextBounds = new WeakMap();
-    const markAncestors = node => {
-      let cur = node;
-      while (cur) {
-        keep.add(cur);
-        if (cur === doc.body || cur === doc.documentElement) break;
-        cur = cur.parentNode;
-      }
-    };
-    const markSubtree = node => {
-      if (!node) return;
-      keep.add(node);
-      const children = node.childNodes;
-      if (!children) return;
-      for (let i = 0; i < children.length; i += 1) {
-        markSubtree(children[i]);
-      }
-    };
-
-    let hasAnyTextOrElement = false;
-    for (let r = 0; r < selection.rangeCount; r += 1) {
-      const range = selection.getRangeAt(r);
-      if (!range || range.collapsed) continue;
-      hasAnyTextOrElement = true;
-
-      const common = range.commonAncestorContainer;
-      markAncestors(common);
-
-      if (range.startContainer && range.startContainer.nodeType === 3) {
-        const len = range.startContainer.nodeValue ? range.startContainer.nodeValue.length : 0;
-        const start = range.startOffset;
-        const end = range.startContainer === range.endContainer ? range.endOffset : len;
-        partialTextBounds.set(range.startContainer, { start, end });
-        markAncestors(range.startContainer);
-      }
-      if (range.endContainer && range.endContainer.nodeType === 3 && range.endContainer !== range.startContainer) {
-        partialTextBounds.set(range.endContainer, { start: 0, end: range.endOffset });
-        markAncestors(range.endContainer);
-      }
-
-      if (typeof doc.createTreeWalker === "function" && common) {
-        const rootNode = common.nodeType === 1 ? common : (common.parentNode || doc.body);
-        if (rootNode) {
-          const walker = doc.createTreeWalker(rootNode, 0xFFFFFFFF);
-          let current = walker.currentNode;
-          while (current) {
-            let intersects = false;
-            try {
-              intersects = typeof range.intersectsNode === "function"
-                ? range.intersectsNode(current)
-                : (current === range.startContainer || current === range.endContainer);
-            } catch {
-              intersects = false;
-            }
-            if (intersects) {
-              keep.add(current);
-              markAncestors(current);
-            }
-            current = walker.nextNode();
-          }
-        }
-      } else if (common) {
-        markSubtree(common);
-      }
-    }
-
-    return hasAnyTextOrElement ? { keep, partialTextBounds } : null;
-  };
-
-  /**
-   * Core SingleFile page capture routine.
-   * Can be invoked both from the browser extension message handler and directly
-   * in unit tests with custom `fetchResource` / `doc` / `options`.
-   */
   const captureDocument = async ({
     doc = document,
     pageUrl = location.href,
@@ -813,40 +1191,30 @@
     fetchResourceOverride = null,
     onProgress = null,
     isCancelled = null,
-    depth = 0,
-    externalFrames = null
+    onRegisterCancel = null
   } = {}) => {
     const options = normalizeOptions(rawOptions);
-    const maxResourceBytes = options.maxResourceSizeMB * 1024 * 1024;
-    const maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES;
     const view = doc.defaultView || (typeof window !== "undefined" ? window : null);
-
-    let selectionScope = null;
-    if (options.mode === "selection" && depth === 0) {
-      selectionScope = collectSelectionKeepNodes(doc);
-      if (!selectionScope) {
-        const err = new Error("No text or content is currently selected on this page.");
-        err.code = "NO_SELECTION";
-        throw err;
-      }
+    const sf = globalThis.singlefile;
+    if (!sf || typeof sf.init !== "function") {
+      throw new Error("SingleFile core engine failed to load.");
     }
 
-    const resourceCache = new Map();
-    let totalFetchedBytes = 0;
-    let totalResourcesQueued = 0;
-    let totalResourcesDone = 0;
-    const reportProgress = phase => {
-      if (typeof onProgress !== "function") return;
-      const frac = totalResourcesQueued > 0
-        ? Math.min(0.95, 0.1 + 0.85 * (totalResourcesDone / totalResourcesQueued))
-        : 0.15;
-      onProgress({
-        phase,
-        done: totalResourcesDone,
-        total: totalResourcesQueued,
-        fraction: frac
-      });
-    };
+    ensureSingleFileInitialized(sf);
+
+    const prevFetchOverride = activeFetchOverride;
+    const prevMaxBytes = activeMaxResourceBytes;
+    const prevPageUrl = activePageUrl;
+    activeFetchOverride = fetchResourceOverride;
+    activeMaxResourceBytes = options.maxResourceSizeMB * 1024 * 1024;
+    activePageUrl = pageUrl;
+
+    let unmarkSelection = null;
+    let framesSessionId = null;
+    let processor = null;
+    let zipWorkerBlobUrl = null;
+    let resourceDone = 0;
+    let resourceTotal = 0;
 
     const checkCancelled = () => {
       if (typeof isCancelled === "function" && isCancelled()) {
@@ -856,835 +1224,317 @@
       }
     };
 
-    const pageOrigin = (() => {
-      try {
-        return new URL(pageUrl).origin;
-      } catch {
-        return "";
-      }
-    })();
+    try {
+      let targetDoc = doc;
+      let readerTitle = null;
 
-    const fetchBinary = async (url, referer) => {
-      checkCancelled();
-      const cacheKey = `bin:${url}`;
-      if (resourceCache.has(cacheKey)) {
-        return resourceCache.get(cacheKey);
+      if (options.mode === "reader") {
+        const extracted = extractReadableArticle(doc, pageUrl);
+        readerTitle = extracted.title;
+        if (extracted.readerDoc) {
+          targetDoc = extracted.readerDoc;
+        }
+      } else if (options.mode === "selection") {
+        unmarkSelection = markSelectionForSingleFile(doc, sf.helper);
+        if (!unmarkSelection) {
+          const err = new Error("No text or content is currently selected on this page.");
+          err.code = "NO_SELECTION";
+          throw err;
+        }
       }
-      const promise = (async () => {
-        if (totalFetchedBytes >= maxTotalBytes) return null;
 
-        if (typeof fetchResourceOverride === "function") {
-          const res = await fetchResourceOverride(url, { referer, maxBytes: maxResourceBytes, asText: false });
-          if (res && res.ok) {
-            const byteLength = Number(res.byteLength) || (res.base64 ? Math.floor(res.base64.length * 0.75) : 0);
-            if (byteLength <= maxResourceBytes && totalFetchedBytes + byteLength <= maxTotalBytes) {
-              totalFetchedBytes += byteLength;
-              const mime = guessMimeType(url, res.mimeType);
-              return `data:${mime};base64,${res.base64}`;
+      const isReaderMode = options.mode === "reader";
+      const useSingleFileZ = Boolean(options.compressContent && options.zipScript);
+      if (useSingleFileZ && options.zipWorkerScript && typeof Blob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        try {
+          zipWorkerBlobUrl = URL.createObjectURL(new Blob([options.zipWorkerScript], { type: "application/javascript" }));
+        } catch {
+          zipWorkerBlobUrl = null;
+        }
+      }
+
+      if (sf.helper && typeof sf.helper.initDoc === "function") {
+        sf.helper.initDoc(targetDoc);
+      }
+
+      const sfOptions = {
+        url: pageUrl,
+        doc: targetDoc,
+        win: view || globalThis,
+        applicationName: "wBlock SingleFile",
+        applicationVersion: "2.1.1",
+        removeHiddenElements: isReaderMode ? false : options.removeHiddenElements,
+        removeUnusedStyles: isReaderMode ? false : options.removeUnusedStyles,
+        removeUnusedFonts: isReaderMode ? false : options.removeAlternativeFonts,
+        removeAlternativeFonts: options.removeAlternativeFonts,
+        removeAlternativeImages: options.removeAlternativeImages,
+        removeAlternativeMedias: true,
+        groupDuplicateImages: true,
+        removeFrames: isReaderMode ? true : options.removeFrames,
+        blockScripts: options.removeScripts,
+        blockAudios: true,
+        blockVideos: true,
+        loadDeferredContent: isReaderMode ? false : options.loadDeferredImages,
+        loadDeferredContentMaxIdleTime: 1500,
+        loadDeferredContentDispatchScrollEvent: true,
+        loadDeferredContentKeepZoomLevel: false,
+        compressHTML: options.compressHTML,
+        compressCSS: options.compressHTML,
+        insertCanonicalLink: true,
+        insertMetaCSP: options.blockExternalRequests,
+        insertMetaNoIndex: false,
+        resolveLinks: true,
+        resolveFragmentIdentifierURLs: false,
+        removeImports: true,
+        removeSavedDate: false,
+        includeInfobar: false,
+        maxResourceSizeEnabled: true,
+        maxResourceSize: options.maxResourceSizeMB,
+        networkTimeout: 15000,
+        selected: options.mode === "selection",
+        compressContent: useSingleFileZ,
+        selfExtractingArchive: useSingleFileZ,
+        zipScript: useSingleFileZ ? options.zipScript : undefined,
+        zipWorkerURI: zipWorkerBlobUrl || undefined,
+        onprogress: async event => {
+          if (!event || (processor && processor.cancelled)) return;
+          if (event.type === event.RESOURCES_INITIALIZED) {
+            resourceTotal = Number(event.detail && event.detail.max) || 0;
+            if (!isReaderMode && options.loadDeferredImages && sf.processors && sf.processors.lazy && typeof sf.processors.lazy.resetZoomLevel === "function") {
+              try { sf.processors.lazy.resetZoomLevel(sfOptions); } catch {}
             }
           }
-          return null;
-        }
-
-        // Fast same-origin fetch first (keeps session cookies for authenticated pages).
-        let targetOrigin = "";
-        try { targetOrigin = new URL(url).origin; } catch {}
-        if (targetOrigin && targetOrigin === pageOrigin && typeof fetch === "function") {
-          try {
-            const resp = await fetch(url, { credentials: "include", cache: "force-cache" });
-            if (resp && resp.ok) {
-              const contentLen = Number(resp.headers && resp.headers.get ? resp.headers.get("content-length") : 0);
-              if (!contentLen || contentLen <= maxResourceBytes) {
-                const buf = await resp.arrayBuffer();
-                if (buf.byteLength <= maxResourceBytes && totalFetchedBytes + buf.byteLength <= maxTotalBytes) {
-                  totalFetchedBytes += buf.byteLength;
-                  const mime = guessMimeType(url, resp.headers && resp.headers.get ? resp.headers.get("content-type") : "");
-                  return `data:${mime};base64,${bytesToBase64(new Uint8Array(buf))}`;
-                }
-              }
-            }
-          } catch {
-            // Fall through to privileged background fetch.
+          if (event.type === event.RESOURCE_LOADED) {
+            resourceDone += 1;
           }
-        }
-
-        if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function") {
-          try {
-            const res = await browser.runtime.sendMessage({
-              action: "wblock:singlefile:fetchResource",
-              url,
-              referer: referer || pageUrl,
-              maxBytes: maxResourceBytes
+          if (typeof onProgress === "function" && (event.type === event.RESOURCES_INITIALIZED || event.type === event.RESOURCE_LOADED)) {
+            const fraction = resourceTotal > 0
+              ? Math.min(0.92, 0.12 + 0.80 * (resourceDone / resourceTotal))
+              : 0.25;
+            onProgress({
+              phase: "resources",
+              done: resourceDone,
+              total: resourceTotal,
+              fraction
             });
-            if (res && res.ok && typeof res.base64 === "string") {
-              const byteLength = Number(res.byteLength) || Math.floor(res.base64.length * 0.75);
-              if (byteLength <= maxResourceBytes && totalFetchedBytes + byteLength <= maxTotalBytes) {
-                totalFetchedBytes += byteLength;
-                const mime = guessMimeType(url, res.mimeType);
-                return `data:${mime};base64,${res.base64}`;
-              }
-            }
-          } catch {
-            // Best-effort resource fetch
           }
         }
-        return null;
-      })();
-      resourceCache.set(cacheKey, promise);
-      return promise;
-    };
+      };
 
-    const fetchText = async (url, referer) => {
-      checkCancelled();
-      const cacheKey = `txt:${url}`;
-      if (resourceCache.has(cacheKey)) {
-        return resourceCache.get(cacheKey);
-      }
-      const promise = (async () => {
-        if (typeof fetchResourceOverride === "function") {
-          const res = await fetchResourceOverride(url, { referer, maxBytes: maxResourceBytes, asText: true });
-          if (res && res.ok) {
-            if (typeof res.text === "string") return res.text;
-            if (typeof res.base64 === "string") {
-              const bin = atob(res.base64);
-              const bytes = new Uint8Array(bin.length);
-              for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-              return new TextDecoder("utf-8").decode(bytes);
-            }
+      processor = new sf.SingleFile(sfOptions);
+      if (typeof onRegisterCancel === "function") {
+        onRegisterCancel(() => {
+          try { processor.cancel(); } catch {}
+          if (sf.processors && sf.processors.lazy && typeof sf.processors.lazy.resetZoomLevel === "function") {
+            try { sf.processors.lazy.resetZoomLevel(sfOptions); } catch {}
           }
-          return null;
-        }
-
-        let targetOrigin = "";
-        try { targetOrigin = new URL(url).origin; } catch {}
-        if (targetOrigin && targetOrigin === pageOrigin && typeof fetch === "function") {
-          try {
-            const resp = await fetch(url, { credentials: "include", cache: "force-cache" });
-            if (resp && resp.ok) {
-              const text = await resp.text();
-              if (text.length <= maxResourceBytes) return text;
-            }
-          } catch {
-            // Fall through to background fetch
-          }
-        }
-
-        if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function") {
-          try {
-            const res = await browser.runtime.sendMessage({
-              action: "wblock:singlefile:fetchResource",
-              url,
-              referer: referer || pageUrl,
-              maxBytes: maxResourceBytes,
-              asText: true
-            });
-            if (res && res.ok) {
-              if (typeof res.text === "string") return res.text;
-              if (typeof res.base64 === "string") {
-                const bin = atob(res.base64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-                return new TextDecoder("utf-8").decode(bytes);
-              }
-            }
-          } catch {
-            // Ignore
-          }
-        }
-        return null;
-      })();
-      resourceCache.set(cacheKey, promise);
-      return promise;
-    };
-
-    const inlineCss = async (rawCss, baseUrl, visitedImports = new Set(), importDepth = 0) => {
-      checkCancelled();
-      if (typeof rawCss !== "string" || !rawCss.trim()) return "";
-      let css = rawCss;
-
-      // 1. Recursively inline @import statements.
-      if (importDepth < MAX_IMPORT_DEPTH && /@import\b/i.test(css)) {
-        const importPattern = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);/gi;
-        const importMatches = [];
-        let m;
-        while ((m = importPattern.exec(css)) !== null) {
-          const rawHref = (m[2] || m[4] || "").trim();
-          const media = (m[5] || "").trim();
-          importMatches.push({ full: m[0], rawHref, media });
-        }
-        for (const imp of importMatches) {
-          const resolved = resolveHttpUrl(imp.rawHref, baseUrl);
-          if (!resolved || visitedImports.has(resolved)) {
-            css = css.replace(imp.full, "");
-            continue;
-          }
-          const nextVisited = new Set(visitedImports);
-          nextVisited.add(resolved);
-          const importedText = await fetchText(resolved, baseUrl);
-          if (typeof importedText === "string" && importedText.length > 0) {
-            const processedImport = (await inlineCss(importedText, resolved, nextVisited, importDepth + 1)).trim();
-            const wrapped = imp.media ? `@media ${imp.media}{${processedImport}}` : processedImport;
-            css = css.replace(imp.full, wrapped);
-          } else {
-            css = css.replace(imp.full, "");
-          }
-        }
-      }
-
-      // 2. Prune redundant legacy font formats before fetching font files.
-      if (options.removeAlternativeFonts) {
-        css = optimizeFontFaces(css);
-      }
-
-      // 3. Collect and inline all url(...) references.
-      const urlPattern = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
-      const replacements = new Map();
-      const urlsToFetch = [];
-      let match;
-      while ((match = urlPattern.exec(css)) !== null) {
-        const rawRef = match[2].trim();
-        const resolved = resolveHttpUrl(rawRef, baseUrl);
-        if (!resolved || replacements.has(resolved)) continue;
-        replacements.set(resolved, null);
-        urlsToFetch.push(resolved);
-      }
-
-      if (urlsToFetch.length > 0) {
-        totalResourcesQueued += urlsToFetch.length;
-        reportProgress("resources");
-        await runPool(urlsToFetch, FETCH_CONCURRENCY, async targetUrl => {
-          const dataUri = await fetchBinary(targetUrl, baseUrl);
-          replacements.set(targetUrl, dataUri);
-          totalResourcesDone += 1;
-          reportProgress("resources");
-        }, isCancelled);
-
-        css = css.replace(urlPattern, (full, quote, rawRef) => {
-          const trimmed = rawRef.trim();
-          if (/^data:/i.test(trimmed) || trimmed.startsWith("#")) return full;
-          const resolved = resolveHttpUrl(trimmed, baseUrl);
-          if (!resolved) return full;
-          const dataUri = replacements.get(resolved);
-          if (dataUri) return `url("${dataUri}")`;
-          return options.blockExternalRequests ? 'url("data:,")' : `url("${resolved}")`;
         });
       }
 
-      return css;
-    };
-
-    const readLiveStyleSheetCss = styleOrLinkEl => {
-      try {
-        const sheet = styleOrLinkEl && styleOrLinkEl.sheet;
-        if (!sheet || !sheet.cssRules) return null;
-        const rules = [];
-        for (let i = 0; i < sheet.cssRules.length; i += 1) {
-          rules.push(sheet.cssRules[i].cssText);
-        }
-        return rules.join("\n");
-      } catch {
-        return null;
-      }
-    };
-
-    const isLiveElementHidden = liveEl => {
-      if (!liveEl || liveEl.nodeType !== 1) return false;
-      const tag = String(liveEl.tagName || "").toUpperCase();
-      if (NON_RENDERED_TAGS.has(tag)) return false;
-      if (liveEl.id === OVERLAY_ROOT_ID || (liveEl.getAttribute && liveEl.getAttribute("data-wblock-internal") === "1")) {
-        return true;
-      }
-      if (liveEl.hidden === true) return true;
-      if (view && typeof view.getComputedStyle === "function") {
-        try {
-          const cs = view.getComputedStyle(liveEl);
-          if (cs && cs.display === "none") return true;
-        } catch {
-          // Ignore computed style errors
-        }
-      }
-      return false;
-    };
-
-    const isSafeHrefOrAction = raw => {
-      if (typeof raw !== "string") return true;
-      return !/^\s*javascript:/i.test(raw);
-    };
-
-    const sanitizeAttributes = (cloneEl, tag) => {
-      if (!cloneEl.attributes) return;
-      const toRemove = [];
-      for (let i = 0; i < cloneEl.attributes.length; i += 1) {
-        const attr = cloneEl.attributes[i];
-        const name = attr.name.toLowerCase();
-        if (options.removeScripts && name.startsWith("on")) {
-          toRemove.push(attr.name);
-          continue;
-        }
-        if (options.removeScripts && (name === "href" || name === "src" || name === "action" || name === "formaction")) {
-          if (!isSafeHrefOrAction(attr.value)) {
-            toRemove.push(attr.name);
-            continue;
-          }
-        }
-        if (name === "integrity" || name === "nonce" || name === "crossorigin" || name === "ping") {
-          toRemove.push(attr.name);
-        }
-      }
-      for (const name of toRemove) {
-        cloneEl.removeAttribute(name);
-      }
-      if (tag === "A" || tag === "AREA") {
-        const href = cloneEl.getAttribute("href");
-        if (href && !href.startsWith("#") && !/^(?:mailto:|tel:|data:)/i.test(href)) {
-          const abs = resolveHttpUrl(href, pageUrl);
-          if (abs) cloneEl.setAttribute("href", abs);
-        }
-      }
-    };
-
-    // Pending async transforms queued during the lockstep DOM clone walk.
-    const asyncTasks = [];
-
-    const cloneNodeSync = (liveNode, insideBody) => {
-      if (!liveNode) return null;
-
-      // Text node
-      if (liveNode.nodeType === 3) {
-        if (selectionScope && insideBody) {
-          if (!selectionScope.keep.has(liveNode)) return null;
-          const bounds = selectionScope.partialTextBounds.get(liveNode);
-          if (bounds) {
-            const sliced = String(liveNode.nodeValue || "").slice(bounds.start, bounds.end);
-            return doc.createTextNode(sliced);
-          }
-        }
-        return doc.createTextNode(liveNode.nodeValue || "");
-      }
-
-      // Comment node
-      if (liveNode.nodeType === 8) {
-        return options.compressHTML ? null : doc.createComment(liveNode.nodeValue || "");
-      }
-
-      if (liveNode.nodeType !== 1) return null;
-
-      const tag = String(liveNode.tagName || "").toUpperCase();
-
-      // Never capture our own progress toast overlay.
-      if (liveNode.id === OVERLAY_ROOT_ID || (liveNode.getAttribute && liveNode.getAttribute("data-wblock-internal") === "1")) {
-        return null;
-      }
-
-      // Selection pruning inside body (always keep body-scoped <style> / stylesheet <link> tags)
-      const isBodyStylesheet = tag === "STYLE"
-        || (tag === "LINK" && String(liveNode.getAttribute("rel") || "").toLowerCase().split(/\s+/).includes("stylesheet"));
-      if (selectionScope && insideBody && !isBodyStylesheet && !selectionScope.keep.has(liveNode)) {
-        return null;
-      }
-
-      // Remove scripts / noscript / script preloads when removeScripts is enabled
-      if (options.removeScripts) {
-        if (tag === "SCRIPT" || tag === "NOSCRIPT") return null;
-        if (tag === "LINK") {
-          const rel = String(liveNode.getAttribute("rel") || "").toLowerCase();
-          const asAttr = String(liveNode.getAttribute("as") || "").toLowerCase();
-          if (rel.includes("modulepreload") || (rel.includes("preload") && asAttr === "script")) {
-            return null;
-          }
-        }
-      }
-
-      // Remove problematic meta tags (CSP & http-equiv refresh)
-      if (tag === "META") {
-        const equiv = String(liveNode.getAttribute("http-equiv") || "").toLowerCase().trim();
-        if (equiv === "content-security-policy" || equiv === "refresh") {
-          return null;
-        }
-      }
-
-      // Remove hidden elements when enabled
-      if (options.removeHiddenElements && isLiveElementHidden(liveNode)) {
-        return null;
-      }
-
-      // Remove frames when requested
-      if (options.removeFrames && (tag === "IFRAME" || tag === "FRAME")) {
-        return null;
-      }
-
-      // Snapshot <canvas> into static <img>
-      if (tag === "CANVAS") {
-        let dataUrl = null;
-        try {
-          if (typeof liveNode.toDataURL === "function") {
-            dataUrl = liveNode.toDataURL("image/png");
-          }
-        } catch {
-          // Cross-origin tainted canvas — fall back to preserving empty element.
-        }
-        if (dataUrl && dataUrl.startsWith("data:image/")) {
-          const img = doc.createElement("img");
-          img.setAttribute("src", dataUrl);
-          if (liveNode.className && typeof liveNode.className === "string") img.setAttribute("class", liveNode.className);
-          if (liveNode.id) img.setAttribute("id", liveNode.id);
-          const inlineStyle = liveNode.getAttribute("style");
-          if (inlineStyle) img.setAttribute("style", inlineStyle);
-          if (liveNode.width) img.setAttribute("width", String(liveNode.width));
-          if (liveNode.height) img.setAttribute("height", String(liveNode.height));
-          return img;
-        }
-      }
-
-      // Replace <link rel="stylesheet"> with an inlined <style> element
-      if (tag === "LINK") {
-        const rel = String(liveNode.getAttribute("rel") || "").toLowerCase();
-        const relTokens = rel.split(/\s+/);
-        if (relTokens.includes("stylesheet")) {
-          const href = liveNode.getAttribute("href") || "";
-          const resolvedHref = resolveHttpUrl(href, pageUrl);
-          if (!resolvedHref) return null;
-          const styleEl = doc.createElement("style");
-          const media = liveNode.getAttribute("media");
-          if (media) styleEl.setAttribute("media", media);
-          styleEl.setAttribute("data-wblock-href", resolvedHref);
-          const cssomText = readLiveStyleSheetCss(liveNode);
-          asyncTasks.push(async () => {
-            const rawCss = cssomText !== null ? cssomText : await fetchText(resolvedHref, pageUrl);
-            if (rawCss) {
-              styleEl.textContent = await inlineCss(rawCss, resolvedHref, new Set([resolvedHref]), 0);
-            }
-          });
-          return styleEl;
-        }
-        // Remove preload/prefetch/dns-prefetch/preconnect hints that are useless offline
-        if (relTokens.some(r => r === "preload" || r === "prefetch" || r === "dns-prefetch" || r === "preconnect")) {
-          return null;
-        }
-      }
-
-      // Create shallow clone
-      const cloneEl = liveNode.cloneNode(false);
-      sanitizeAttributes(cloneEl, tag);
-
-      // Sync live form control states (never leaking password values)
-      if (tag === "INPUT") {
-        const inputType = String(liveNode.type || liveNode.getAttribute("type") || "text").toLowerCase();
-        if (inputType === "password") {
-          cloneEl.removeAttribute("value");
-        } else if (inputType === "checkbox" || inputType === "radio") {
-          if (liveNode.checked) cloneEl.setAttribute("checked", "");
-          else cloneEl.removeAttribute("checked");
-        } else if (inputType !== "file" && typeof liveNode.value === "string") {
-          cloneEl.setAttribute("value", liveNode.value);
-        }
-      } else if (tag === "OPTION") {
-        if (liveNode.selected) cloneEl.setAttribute("selected", "");
-        else cloneEl.removeAttribute("selected");
-      } else if (tag === "TEXTAREA") {
-        cloneEl.textContent = typeof liveNode.value === "string" ? liveNode.value : (liveNode.textContent || "");
-      }
-
-      // Inline <style> elements (preferring live CSSOM rules for CSS-in-JS!)
-      if (tag === "STYLE") {
-        const cssomText = readLiveStyleSheetCss(liveNode);
-        const rawCss = cssomText && cssomText.trim().length > 0 ? cssomText : (liveNode.textContent || "");
-        asyncTasks.push(async () => {
-          cloneEl.textContent = await inlineCss(rawCss, pageUrl, new Set(), 0);
-        });
-        return cloneEl;
-      }
-
-      // Inline favicon links
-      if (tag === "LINK") {
-        const rel = String(liveNode.getAttribute("rel") || "").toLowerCase();
-        if (rel.includes("icon")) {
-          const resolved = resolveHttpUrl(liveNode.getAttribute("href") || "", pageUrl);
-          if (resolved) {
-            totalResourcesQueued += 1;
-            asyncTasks.push(async () => {
-              const dataUri = await fetchBinary(resolved, pageUrl);
-              if (dataUri) cloneEl.setAttribute("href", dataUri);
-              else if (options.blockExternalRequests) cloneEl.removeAttribute("href");
-              totalResourcesDone += 1;
-              reportProgress("resources");
-            });
-          }
-        }
-      }
-
-      // Inline <img> sources & lazy-load resolution
-      if (tag === "IMG") {
-        const isPlaceholderSrc = val => {
-          if (!val) return true;
-          const trimmed = String(val).trim();
-          return !trimmed || /^data:image\/(?:gif|svg\+xml);/i.test(trimmed) || /^about:blank$/i.test(trimmed);
-        };
-        if (options.loadDeferredImages) {
-          cloneEl.removeAttribute("loading");
-          const currentAttrSrc = cloneEl.getAttribute("src") || "";
-          if (isPlaceholderSrc(currentAttrSrc)) {
-            for (const attrName of LAZY_SRC_ATTRS) {
-              const lazyVal = liveNode.getAttribute(attrName);
-              if (lazyVal && resolveHttpUrl(lazyVal, pageUrl)) {
-                cloneEl.setAttribute("src", lazyVal);
-                break;
-              }
-            }
-          }
-          for (const attrName of LAZY_SRCSET_ATTRS) {
-            const lazySet = liveNode.getAttribute(attrName);
-            if (lazySet && !cloneEl.getAttribute("srcset")) {
-              cloneEl.setAttribute("srcset", lazySet);
-              break;
-            }
-          }
-        }
-
-        const currentSrc = typeof liveNode.currentSrc === "string" ? liveNode.currentSrc : "";
-        const rawSrc = cloneEl.getAttribute("src") || "";
-        const rawSrcset = cloneEl.getAttribute("srcset") || "";
-        const parsedSet = parseSrcset(rawSrcset);
-
-        let chosenUrl = null;
-        if (options.removeAlternativeImages) {
-          const candidates = [currentSrc, rawSrc];
-          const bestFromSet = pickBestSrcsetCandidate(parsedSet, (view && view.devicePixelRatio) || 2);
-          if (bestFromSet) candidates.unshift(bestFromSet.url);
-          if (currentSrc && isHttpUrl(currentSrc)) {
-            chosenUrl = currentSrc;
-          } else {
-            for (const c of candidates) {
-              const r = resolveHttpUrl(c, pageUrl);
-              if (r) { chosenUrl = r; break; }
-            }
-          }
-          cloneEl.removeAttribute("srcset");
-          cloneEl.removeAttribute("sizes");
-          if (chosenUrl) {
-            totalResourcesQueued += 1;
-            asyncTasks.push(async () => {
-              const dataUri = await fetchBinary(chosenUrl, pageUrl);
-              if (dataUri) cloneEl.setAttribute("src", dataUri);
-              else if (options.blockExternalRequests) cloneEl.setAttribute("src", "data:,");
-              else cloneEl.setAttribute("src", chosenUrl);
-              totalResourcesDone += 1;
-              reportProgress("resources");
-            });
-          }
-        } else {
-          const resolvedSrc = resolveHttpUrl(rawSrc || currentSrc, pageUrl);
-          if (resolvedSrc) {
-            totalResourcesQueued += 1;
-            asyncTasks.push(async () => {
-              const dataUri = await fetchBinary(resolvedSrc, pageUrl);
-              if (dataUri) cloneEl.setAttribute("src", dataUri);
-              else if (options.blockExternalRequests) cloneEl.setAttribute("src", "data:,");
-              else cloneEl.setAttribute("src", resolvedSrc);
-              totalResourcesDone += 1;
-              reportProgress("resources");
-            });
-          }
-          if (parsedSet.length > 0) {
-            totalResourcesQueued += parsedSet.length;
-            asyncTasks.push(async () => {
-              const rebuilt = [];
-              for (const entry of parsedSet) {
-                const r = resolveHttpUrl(entry.url, pageUrl);
-                if (!r) {
-                  rebuilt.push(entry.descriptor ? `${entry.url} ${entry.descriptor}` : entry.url);
-                  totalResourcesDone += 1;
-                  continue;
-                }
-                const dataUri = await fetchBinary(r, pageUrl);
-                const finalUrl = dataUri || (options.blockExternalRequests ? "data:," : r);
-                rebuilt.push(entry.descriptor ? `${finalUrl} ${entry.descriptor}` : finalUrl);
-                totalResourcesDone += 1;
-                reportProgress("resources");
-              }
-              cloneEl.setAttribute("srcset", rebuilt.join(", "));
-            });
-          }
-        }
-      }
-
-      // Inline <source srcset> inside <picture> when removeAlternativeImages is false
-      if (tag === "SOURCE") {
-        const parentTag = liveNode.parentNode && liveNode.parentNode.tagName
-          ? String(liveNode.parentNode.tagName).toUpperCase()
-          : "";
-        if (parentTag === "PICTURE") {
-          if (options.removeAlternativeImages) {
-            return null;
-          }
-          const parsedSet = parseSrcset(cloneEl.getAttribute("srcset") || "");
-          if (parsedSet.length > 0) {
-            totalResourcesQueued += parsedSet.length;
-            asyncTasks.push(async () => {
-              const rebuilt = [];
-              for (const entry of parsedSet) {
-                const r = resolveHttpUrl(entry.url, pageUrl);
-                const dataUri = r ? await fetchBinary(r, pageUrl) : null;
-                const finalUrl = dataUri || (r && !options.blockExternalRequests ? r : "data:,");
-                rebuilt.push(entry.descriptor ? `${finalUrl} ${entry.descriptor}` : finalUrl);
-                totalResourcesDone += 1;
-                reportProgress("resources");
-              }
-              cloneEl.setAttribute("srcset", rebuilt.join(", "));
-            });
-          }
-        } else if (options.blockExternalRequests) {
-          cloneEl.removeAttribute("src");
-        }
-      }
-
-      // Inline <video poster> and prevent offline video streaming requests
-      if (tag === "VIDEO") {
-        const resolvedPoster = resolveHttpUrl(liveNode.getAttribute("poster") || "", pageUrl);
-        if (resolvedPoster) {
-          totalResourcesQueued += 1;
-          asyncTasks.push(async () => {
-            const dataUri = await fetchBinary(resolvedPoster, pageUrl);
-            if (dataUri) cloneEl.setAttribute("poster", dataUri);
-            else if (options.blockExternalRequests) cloneEl.removeAttribute("poster");
-            totalResourcesDone += 1;
-            reportProgress("resources");
-          });
-        }
-        if (options.blockExternalRequests && cloneEl.getAttribute("src")) {
-          cloneEl.setAttribute("data-wblock-original-src", cloneEl.getAttribute("src"));
-          cloneEl.removeAttribute("src");
-        }
-      }
-
-      // Inline SVG <image href / xlink:href>
-      if (tag === "IMAGE") {
-        const rawHref = cloneEl.getAttribute("href") || cloneEl.getAttribute("xlink:href") || "";
-        const resolved = resolveHttpUrl(rawHref, pageUrl);
-        if (resolved) {
-          totalResourcesQueued += 1;
-          asyncTasks.push(async () => {
-            const dataUri = await fetchBinary(resolved, pageUrl);
-            if (dataUri) {
-              cloneEl.setAttribute("href", dataUri);
-              cloneEl.removeAttribute("xlink:href");
-            } else if (options.blockExternalRequests) {
-              cloneEl.removeAttribute("href");
-              cloneEl.removeAttribute("xlink:href");
-            }
-            totalResourcesDone += 1;
-            reportProgress("resources");
-          });
-        }
-      }
-
-      // Inline style="..." url(...) references
-      const inlineStyle = cloneEl.getAttribute("style");
-      if (inlineStyle && /url\s*\(/i.test(inlineStyle)) {
-        asyncTasks.push(async () => {
-          const processed = await inlineCss(inlineStyle, pageUrl, new Set(), 0);
-          cloneEl.setAttribute("style", processed);
-        });
-      }
-
-      // Capture <iframe> into srcdoc
-      if (tag === "IFRAME") {
-        const rawIframeSrc = liveNode.getAttribute("src") || "";
-        const resolvedIframeUrl = resolveHttpUrl(rawIframeSrc, pageUrl);
-        let childDoc = null;
-        try {
-          childDoc = liveNode.contentDocument || null;
-        } catch {
-          childDoc = null;
-        }
-        if (childDoc && childDoc.documentElement && depth < MAX_IFRAME_DEPTH) {
-          const childUrl = (liveNode.contentWindow && liveNode.contentWindow.location && liveNode.contentWindow.location.href)
-            || resolvedIframeUrl
-            || pageUrl;
-          asyncTasks.push(async () => {
-            try {
-              const sub = await captureDocument({
-                doc: childDoc,
-                pageUrl: childUrl,
-                options: { ...options, mode: "page", insertInfobar: false },
-                fetchResourceOverride,
-                isCancelled,
-                depth: depth + 1,
-                externalFrames
-              });
-              cloneEl.setAttribute("srcdoc", sub.html);
-              cloneEl.removeAttribute("src");
-            } catch {
-              if (options.blockExternalRequests) cloneEl.removeAttribute("src");
-            }
-          });
-        } else if (externalFrames && resolvedIframeUrl && externalFrames.has(resolvedIframeUrl)) {
-          cloneEl.setAttribute("srcdoc", externalFrames.get(resolvedIframeUrl));
-          cloneEl.removeAttribute("src");
-        } else if (options.blockExternalRequests) {
-          if (resolvedIframeUrl) cloneEl.setAttribute("data-wblock-original-src", resolvedIframeUrl);
-          cloneEl.removeAttribute("src");
-        }
-        return cloneEl;
-      }
-
-      // Serialize Open Shadow DOM into Declarative Shadow DOM (<template shadowrootmode="open">)
-      if (liveNode.shadowRoot) {
-        const tpl = doc.createElement("template");
-        tpl.setAttribute("shadowrootmode", "open");
-        if (Array.isArray(liveNode.shadowRoot.adoptedStyleSheets) || (liveNode.shadowRoot.adoptedStyleSheets && liveNode.shadowRoot.adoptedStyleSheets.length)) {
-          for (const sheet of Array.from(liveNode.shadowRoot.adoptedStyleSheets)) {
-            try {
-              if (!sheet || !sheet.cssRules) continue;
-              const rawCss = Array.from(sheet.cssRules).map(r => r.cssText).join("\n");
-              if (!rawCss.trim()) continue;
-              const st = doc.createElement("style");
-              asyncTasks.push(async () => {
-                st.textContent = await inlineCss(rawCss, pageUrl, new Set(), 0);
-              });
-              tpl.appendChild(st);
-            } catch {
-              // Ignore inaccessible adopted stylesheet
-            }
-          }
-        }
-        const shadowChildren = liveNode.shadowRoot.childNodes || [];
-        for (let i = 0; i < shadowChildren.length; i += 1) {
-          const clonedShadowChild = cloneNodeSync(shadowChildren[i], insideBody);
-          if (clonedShadowChild) tpl.appendChild(clonedShadowChild);
-        }
-        cloneEl.appendChild(tpl);
-      }
-
-      // Recursively clone children (skipping <textarea> whose value we already serialized)
-      if (tag !== "TEXTAREA") {
-        const nextInsideBody = insideBody || tag === "BODY";
-        const children = liveNode.childNodes || [];
-        for (let i = 0; i < children.length; i += 1) {
-          const clonedChild = cloneNodeSync(children[i], nextInsideBody);
-          if (clonedChild) cloneEl.appendChild(clonedChild);
-        }
-      }
-
-      return cloneEl;
-    };
-
-    reportProgress("cloning");
-    const clonedRoot = cloneNodeSync(doc.documentElement, false);
-    if (!clonedRoot) {
-      throw new Error("Unable to clone page document.");
-    }
-
-    // Ensure <head> exists on clonedRoot
-    let clonedHead = null;
-    for (let i = 0; i < clonedRoot.childNodes.length; i += 1) {
-      const child = clonedRoot.childNodes[i];
-      if (child.nodeType === 1 && String(child.tagName || "").toUpperCase() === "HEAD") {
-        clonedHead = child;
-        break;
-      }
-    }
-    if (!clonedHead) {
-      clonedHead = doc.createElement("head");
-      clonedRoot.insertBefore(clonedHead, clonedRoot.firstChild);
-    }
-
-    // Inline document.adoptedStyleSheets into <head>
-    if (doc.adoptedStyleSheets && doc.adoptedStyleSheets.length > 0) {
-      for (const sheet of Array.from(doc.adoptedStyleSheets)) {
-        try {
-          if (!sheet || !sheet.cssRules) continue;
-          const rawCss = Array.from(sheet.cssRules).map(r => r.cssText).join("\n");
-          if (!rawCss.trim()) continue;
-          const st = doc.createElement("style");
-          st.setAttribute("data-wblock-adopted-stylesheet", "1");
-          asyncTasks.push(async () => {
-            st.textContent = await inlineCss(rawCss, pageUrl, new Set(), 0);
-          });
-          clonedHead.appendChild(st);
-        } catch {
-          // Ignore inaccessible adopted stylesheet
-        }
-      }
-    }
-
-    // Run all async stylesheet & resource inlining tasks with bounded concurrency
-    reportProgress("resources");
-    await runPool(asyncTasks, FETCH_CONCURRENCY, async fn => {
       checkCancelled();
-      await fn();
-    }, isCancelled);
 
-    checkCancelled();
+      // Wake lazy-loaded content and collect cross-origin iframes (when not in Reader Mode).
+      if (!isReaderMode) {
+        const preTasks = [];
+        if (options.loadDeferredImages && sf.processors && sf.processors.lazy && typeof sf.processors.lazy.process === "function") {
+          preTasks.push(Promise.resolve(sf.processors.lazy.process(sfOptions)).catch(() => {}));
+        }
+        const frameTree = sf.processors && sf.processors.frameTree;
+        const hasChildFrames = view && view.frames && view.frames.length > 0;
+        if (!options.removeFrames && frameTree && typeof frameTree.getAsync === "function" && hasChildFrames) {
+          const framePromise = options.loadDeferredImages
+            ? new Promise(resolve => setTimeout(() => resolve(frameTree.getAsync(sfOptions).catch(() => [])), 350))
+            : frameTree.getAsync(sfOptions).catch(() => []);
+          preTasks.push(framePromise.then(frames => {
+            sfOptions.frames = frames;
+            framesSessionId = frames && frames.sessionId;
+          }));
+        }
+        if (preTasks.length > 0) {
+          await Promise.all(preTasks);
+        }
+      }
 
-    // Ensure UTF-8 charset, no-referrer, and strict offline CSP in <head>
-    const metaCharset = doc.createElement("meta");
-    metaCharset.setAttribute("charset", "utf-8");
-    clonedHead.insertBefore(metaCharset, clonedHead.firstChild);
+      checkCancelled();
+      await processor.run();
+      checkCancelled();
 
-    const metaReferrer = doc.createElement("meta");
-    metaReferrer.setAttribute("name", "referrer");
-    metaReferrer.setAttribute("content", "no-referrer");
-    clonedHead.insertBefore(metaReferrer, metaCharset.nextSibling);
+      const pageData = await processor.getPageData();
+      checkCancelled();
 
-    if (options.blockExternalRequests) {
-      const metaCsp = doc.createElement("meta");
-      metaCsp.setAttribute("http-equiv", "content-security-policy");
-      metaCsp.setAttribute(
-        "content",
-        "default-src 'none'; font-src 'self' data:; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self' data:; frame-src 'self' data: blob:; object-src 'none';"
+      const savedDate = new Date();
+      const title = readerTitle
+        || (pageData && pageData.title && String(pageData.title).trim())
+        || (doc.title && String(doc.title).trim())
+        || (() => { try { return new URL(pageUrl).hostname || "Saved Page"; } catch { return "Saved Page"; } })();
+      const filename = sanitizeFilename(title, pageUrl, savedDate);
+
+      let htmlString = null;
+      let binaryBytes = null;
+      let isSingleFileZ = false;
+
+      if (useSingleFileZ && sf.processors && sf.processors.compression && typeof sf.processors.compression.process === "function") {
+        if (typeof onProgress === "function") {
+          onProgress({ phase: "compressing", done: resourceDone, total: resourceTotal, fraction: 0.94 });
+        }
+        const zipBlob = await sf.processors.compression.process(pageData, {
+          url: pageData.url || pageUrl,
+          selfExtractingArchive: true,
+          insertMetaCSP: options.blockExternalRequests,
+          insertCanonicalLink: true,
+          insertMetaNoIndex: false,
+          removeSavedDate: false,
+          zipScript: options.zipScript,
+          zipWorkerURI: zipWorkerBlobUrl || undefined
+        });
+        const buf = await zipBlob.arrayBuffer();
+        binaryBytes = new Uint8Array(buf);
+        isSingleFileZ = true;
+      } else {
+        htmlString = typeof pageData.content === "string" ? pageData.content : "";
+        if (!htmlString) {
+          throw new Error("SingleFile produced an empty document.");
+        }
+      }
+
+      const byteLength = isSingleFileZ
+        ? binaryBytes.byteLength
+        : (typeof TextEncoder === "function" ? new TextEncoder().encode(htmlString).byteLength : htmlString.length);
+
+      const rawViewportWidth = Number(
+        (view && view.innerWidth)
+        || (doc.documentElement && doc.documentElement.clientWidth)
+        || 0
       );
-      clonedHead.insertBefore(metaCsp, metaReferrer.nextSibling);
+      const viewportWidth = Number.isFinite(rawViewportWidth) && rawViewportWidth >= 240 && rawViewportWidth <= 4096
+        ? Math.round(rawViewportWidth)
+        : null;
+
+      return {
+        ok: true,
+        html: htmlString,
+        binaryBytes,
+        isSingleFileZ,
+        title,
+        url: pageUrl,
+        host: (() => { try { return new URL(pageUrl).hostname; } catch { return ""; } })(),
+        filename,
+        byteLength,
+        resourceCount: resourceDone,
+        selectionOnly: options.mode === "selection",
+        readerMode: isReaderMode,
+        viewportWidth,
+        savedAt: savedDate.toISOString()
+      };
+    } finally {
+      if (typeof unmarkSelection === "function") {
+        try { unmarkSelection(); } catch {}
+      }
+      if (framesSessionId && sf.processors && sf.processors.frameTree && typeof sf.processors.frameTree.cleanup === "function") {
+        try { sf.processors.frameTree.cleanup(framesSessionId); } catch {}
+      }
+      if (zipWorkerBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+        try { URL.revokeObjectURL(zipWorkerBlobUrl); } catch {}
+      }
+      activeFetchOverride = prevFetchOverride;
+      activeMaxResourceBytes = prevMaxBytes;
+      activePageUrl = prevPageUrl;
     }
-
-    const savedDate = new Date();
-    const headerComment = options.insertInfobar
-      ? `<!--\n Page saved with wBlock SingleFile\n url: ${escapeHtmlComment(pageUrl)}\n saved date: ${savedDate.toISOString()}\n-->\n`
-      : "";
-
-    const doctypeStr = serializeDoctype(doc.doctype);
-    let html = `${doctypeStr}\n${headerComment}${clonedRoot.outerHTML}`;
-    if (options.compressHTML) {
-      html = compressHtml(html);
-    }
-
-    const title = (doc.title && String(doc.title).trim()) || (() => {
-      try { return new URL(pageUrl).hostname || "Saved Page"; } catch { return "Saved Page"; }
-    })();
-    const filename = sanitizeFilename(title, pageUrl, savedDate);
-    const byteLength = typeof TextEncoder === "function"
-      ? new TextEncoder().encode(html).byteLength
-      : html.length;
-
-    const rawViewportWidth = Number(
-      (view && view.innerWidth)
-      || (doc.documentElement && doc.documentElement.clientWidth)
-      || 0
-    );
-    const viewportWidth = Number.isFinite(rawViewportWidth) && rawViewportWidth >= 240 && rawViewportWidth <= 4096
-      ? Math.round(rawViewportWidth)
-      : null;
-
-    return {
-      ok: true,
-      html,
-      title,
-      url: pageUrl,
-      host: (() => { try { return new URL(pageUrl).hostname; } catch { return ""; } })(),
-      filename,
-      byteLength,
-      resourceCount: totalResourcesDone,
-      selectionOnly: options.mode === "selection",
-      viewportWidth,
-      savedAt: savedDate.toISOString()
-    };
   };
 
-  /**
-   * Executes an end-to-end save triggered by popup or macOS context menu,
-   * showing the subtle in-page progress pill and handling native archiving
-   * and/or browser download (including PDF / Long Image handoff to wBlock).
-   */
+  // ---------------------------------------------------------------------------
+  // Native Upload Helper (chunked IPC to background so iOS Safari stays memory-safe)
+  // ---------------------------------------------------------------------------
+
+  const uploadArchiveToBackground = async (result, exportFormat) => {
+    if (typeof browser === "undefined" || !browser.runtime || typeof browser.runtime.sendMessage !== "function") {
+      return null;
+    }
+    const rawBytes = result.isSingleFileZ
+      ? result.binaryBytes
+      : (typeof TextEncoder === "function"
+        ? new TextEncoder().encode(result.html || "")
+        : Uint8Array.from(Array.from(result.html || "", c => c.charCodeAt(0) & 0xff)));
+
+    // Small UTF-8 HTML payloads use the direct single-message path (fast & test-compatible).
+    if (!result.isSingleFileZ && rawBytes.byteLength <= CONTENT_IPC_CHUNK_BYTES) {
+      return browser.runtime.sendMessage({
+        action: "wblock:singlefile:storeNativeArchive",
+        title: result.title,
+        url: result.url,
+        host: result.host,
+        filename: result.filename,
+        html: result.html,
+        byteLength: rawBytes.byteLength,
+        resourceCount: result.resourceCount,
+        selectionOnly: result.selectionOnly,
+        viewportWidth: result.viewportWidth,
+        exportFormat,
+        savedAt: result.savedAt
+      }).catch(() => null);
+    }
+
+    // Large or binary SingleFileZ payloads stream directly in 2 MB base64 chunks to avoid iOS Jetsam spikes.
+    const totalChunks = Math.max(1, Math.ceil(rawBytes.byteLength / CONTENT_IPC_CHUNK_BYTES));
+    const begin = await browser.runtime.sendMessage({
+      action: "wblock:singlefile:beginArchiveStream",
+      title: result.title,
+      url: result.url,
+      host: result.host,
+      filename: result.filename,
+      totalBytes: rawBytes.byteLength,
+      resourceCount: result.resourceCount,
+      selectionOnly: result.selectionOnly,
+      viewportWidth: result.viewportWidth,
+      isSingleFileZ: result.isSingleFileZ === true,
+      savedAt: result.savedAt
+    }).catch(() => null);
+
+    if (!begin || begin.ok !== true || !begin.uploadId) {
+      // Fall back to direct base64 upload if streaming endpoint isn't available.
+      return browser.runtime.sendMessage({
+        action: "wblock:singlefile:storeNativeArchive",
+        title: result.title,
+        url: result.url,
+        host: result.host,
+        filename: result.filename,
+        binaryBase64: bytesToBase64(rawBytes),
+        isSingleFileZ: result.isSingleFileZ === true,
+        byteLength: rawBytes.byteLength,
+        resourceCount: result.resourceCount,
+        selectionOnly: result.selectionOnly,
+        viewportWidth: result.viewportWidth,
+        exportFormat,
+        savedAt: result.savedAt
+      }).catch(() => null);
+    }
+
+    const uploadId = begin.uploadId;
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      const start = idx * CONTENT_IPC_CHUNK_BYTES;
+      const end = Math.min(rawBytes.byteLength, start + CONTENT_IPC_CHUNK_BYTES);
+      const chunkResp = await browser.runtime.sendMessage({
+        action: "wblock:singlefile:appendArchiveStream",
+        uploadId,
+        dataBase64: bytesToBase64(rawBytes.subarray(start, end))
+      }).catch(() => null);
+      if (!chunkResp || chunkResp.ok !== true) {
+        await browser.runtime.sendMessage({ action: "wblock:singlefile:cancelArchiveStream", uploadId }).catch(() => {});
+        return chunkResp || { ok: false, fallbackToBrowserDownload: true, error: "Archive upload failed" };
+      }
+    }
+
+    return browser.runtime.sendMessage({
+      action: "wblock:singlefile:finishArchiveStream",
+      uploadId,
+      exportFormat
+    }).catch(() => null);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Interactive Save Flow (Popup / Context Menu)
+  // ---------------------------------------------------------------------------
+
   const runInteractiveSave = async rawOptions => {
     if (activeCapture) {
       return { ok: false, error: "A page save is already in progress." };
@@ -1693,12 +1543,16 @@
     const isPdfExport = options.exportFormat === "pdf";
     const isImageExport = options.exportFormat === "image";
     const isNativeDocExport = isPdfExport || isImageExport;
-    const state = { cancelled: false };
+    const state = { cancelled: false, cancelProcessor: null };
     activeCapture = state;
 
     const overlay = createOverlay(() => {
       state.cancelled = true;
+      if (typeof state.cancelProcessor === "function") {
+        state.cancelProcessor();
+      }
     });
+
     const t = (key, fallback) => {
       try {
         return (typeof browser !== "undefined" && browser.i18n && browser.i18n.getMessage(key)) || fallback;
@@ -1711,9 +1565,11 @@
       ? t("singlefile_status_preparing_pdf", "Preparing PDF…")
       : isImageExport
         ? t("singlefile_status_preparing_image", "Preparing image…")
-        : options.mode === "selection"
-          ? t("singlefile_status_capturing_selection", "Saving selection…")
-          : t("singlefile_status_capturing", "Saving page…");
+        : options.mode === "reader"
+          ? t("singlefile_status_capturing_reader", "Extracting article…")
+          : options.mode === "selection"
+            ? t("singlefile_status_capturing_selection", "Saving selection…")
+            : t("singlefile_status_capturing", "Saving page…");
 
     try {
       overlay.update(progressTitle, "", 0.08);
@@ -1723,9 +1579,14 @@
         pageUrl: location.href,
         options,
         isCancelled: () => state.cancelled,
+        onRegisterCancel: fn => {
+          state.cancelProcessor = fn;
+        },
         onProgress: p => {
           if (state.cancelled) return;
-          const detail = p.total > 0 ? `${p.done} / ${p.total}` : "";
+          const detail = p.phase === "compressing"
+            ? t("singlefile_status_compressing", "Compressing SingleFileZ…")
+            : (p.total > 0 ? `${p.done} / ${p.total}` : "");
           overlay.update(progressTitle, detail, p.fraction);
           if (typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function") {
             browser.runtime.sendMessage({
@@ -1738,30 +1599,22 @@
         }
       });
 
+      const downloadPayload = result.isSingleFileZ ? result.binaryBytes : result.html;
+
       let nativeResult = null;
-      if (options.saveToApp && typeof browser !== "undefined" && browser.runtime && typeof browser.runtime.sendMessage === "function") {
+      if (options.saveToApp) {
         overlay.update(t("singlefile_status_archiving", "Saving to wBlock…"), formatByteSize(result.byteLength), 0.96);
-        nativeResult = await browser.runtime.sendMessage({
-          action: "wblock:singlefile:storeNativeArchive",
-          title: result.title,
-          url: result.url,
-          host: result.host,
-          filename: result.filename,
-          html: result.html,
-          byteLength: result.byteLength,
-          resourceCount: result.resourceCount,
-          selectionOnly: result.selectionOnly,
-          viewportWidth: result.viewportWidth,
-          exportFormat: isNativeDocExport ? options.exportFormat : undefined,
-          savedAt: result.savedAt
-        }).catch(() => null);
+        nativeResult = await uploadArchiveToBackground(
+          result,
+          isNativeDocExport ? options.exportFormat : undefined
+        );
       }
 
       const savedToApp = Boolean(nativeResult && nativeResult.ok);
       const shouldAutoDownload = !isNativeDocExport && (options.downloadInBrowser || !savedToApp);
       if (shouldAutoDownload) {
         try {
-          triggerBrowserDownload(result.html, result.filename);
+          triggerBrowserDownload(downloadPayload, result.filename);
         } catch {
           // On iOS Safari if gesture expired, user can still tap Download button on the toast.
         }
@@ -1805,7 +1658,7 @@
         label: t("singlefile_action_download_html", "Download .html"),
         primary: !savedToApp,
         onClick: () => {
-          triggerBrowserDownload(result.html, result.filename);
+          triggerBrowserDownload(downloadPayload, result.filename);
         }
       });
       if (canWebShareHtml()) {
@@ -1813,7 +1666,7 @@
           label: t("singlefile_action_share", "Share"),
           primary: false,
           onClick: () => {
-            triggerWebShare(result.html, result.filename, result.title).catch(() => {});
+            triggerWebShare(downloadPayload, result.filename, result.title).catch(() => {});
           }
         });
       }
@@ -1826,9 +1679,16 @@
             : t("singlefile_status_saved_to_app", "Saved to wBlock"))
         : t("singlefile_status_saved", "Page saved");
 
+      const badges = [formatByteSize(result.byteLength)];
+      if (result.resourceCount > 0) {
+        badges.push(`${result.resourceCount} ${t("singlefile_resources_unit", "resources")}`);
+      }
+      if (result.isSingleFileZ) badges.push("ZIP");
+      if (result.readerMode) badges.push(t("singlefile_badge_reader", "Reader"));
+
       overlay.showDone({
         title: doneTitle,
-        detail: `${formatByteSize(result.byteLength)} · ${result.resourceCount} ${t("singlefile_resources_unit", "resources")}`,
+        detail: badges.join(" · "),
         buttons,
         autoDismissMs: 12000
       });
@@ -1840,6 +1700,8 @@
         byteLength: result.byteLength,
         resourceCount: result.resourceCount,
         selectionOnly: result.selectionOnly,
+        readerMode: result.readerMode,
+        isSingleFileZ: result.isSingleFileZ,
         viewportWidth: result.viewportWidth,
         exportFormat: options.exportFormat,
         savedToApp,
@@ -1870,7 +1732,12 @@
         return true;
       }
       if (message.action === "wblock:singlefile:cancel") {
-        if (activeCapture) activeCapture.cancelled = true;
+        if (activeCapture) {
+          activeCapture.cancelled = true;
+          if (typeof activeCapture.cancelProcessor === "function") {
+            activeCapture.cancelProcessor();
+          }
+        }
         sendResponse({ ok: true });
         return false;
       }
@@ -1878,15 +1745,15 @@
     });
   }
 
-  // Expose pure helpers for unit tests and diagnostics.
   globalThis.__wblockPageArchiver = {
     DEFAULT_OPTIONS,
     normalizeOptions,
     parseSrcset,
     pickBestSrcsetCandidate,
-    optimizeFontFaces,
-    compressHtml,
     sanitizeFilename,
+    escapeHtmlComment,
+    markSelectionForSingleFile,
+    extractReadableArticle,
     captureDocument,
     runInteractiveSave
   };

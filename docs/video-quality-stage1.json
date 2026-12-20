@@ -1,0 +1,545 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-14T09:54:35.178Z",
+  "mode": "strict",
+  "pillars": {
+    "functionalParity": {
+      "jsExtendedContracts": "18/18",
+      "nativeE2E": {
+        "dashMuxAndSubtitlePassed": true,
+        "hlsAES128RemuxPassed": true,
+        "range200GuardEnforced": true,
+        "rangedConcurrentPassed": true,
+        "separateAudioMuxPassed": true,
+        "streamingDirectPassed": true,
+        "streamingResume206Passed": true
+      }
+    },
+    "performance": {
+      "js": {
+        "bootMs": 1.579,
+        "idleScanMs": 0.003,
+        "idleStarQueries20Runs": 0,
+        "idlePerfEntriesScanned20Runs": 0,
+        "xhrNoise1000Ms": 0.993,
+        "xhrListenersAttached1000": 0,
+        "fetchNoise1000Ms": 0.558,
+        "hookIpcPerFrame": 0,
+        "mutationObserverRegistered": false
+      },
+      "native": {
+        "aes16MBDecryptMBps": 4058.8,
+        "hlsWriteAmpRatio": 1.15,
+        "m3u8Parse2000SegsMs": 11.64,
+        "rangeWriteAmpRatio": 1,
+        "tsLargeRemuxMBps": 217,
+        "tsLargeRemuxMs": 112.5,
+        "tsLargeSizeMB": 24.42,
+        "tsSmallRemuxMBps": 271,
+        "tsSmallRemuxMs": 22.5,
+        "tsSmallSizeMB": 6.09
+      }
+    },
+    "memory": {
+      "js": {
+        "spaNavigations": 200,
+        "totalUrlsInjected": 5000,
+        "maxReportedVideos": 25,
+        "heapDeltaMB": 4.39
+      },
+      "native": {
+        "fdEnd": 15,
+        "fdLeakCount": 0,
+        "fdStart": 15,
+        "memoryScalingLargeOverSmall": 1.81,
+        "soak30RoundsNetDeltaMB": 0,
+        "tsLargeMemAmpRatio": 0.5,
+        "tsLargePeakDeltaMB": 12.14,
+        "tsSmallMemAmpRatio": 1.1,
+        "tsSmallPeakDeltaMB": 6.72
+      }
+    },
+    "architecture": {
+      "maxFileLines": 540,
+      "maxFuncLoc": 96,
+      "maxComplexity": 52,
+      "totalOversizedFunctions": 0,
+      "cohesionDebtCount": 0,
+      "hardViolationCount": 0,
+      "crashRiskCount": 0,
+      "p0CrashRiskCount": 0,
+      "forceUnwrapCount": 0,
+      "uncheckedSendableCount": 6
+    },
+    "crashSafety": {
+      "staticRisks": [],
+      "jsHostileFuzz": {
+        "total": 8,
+        "passed": 8
+      },
+      "nativeFuzzAndStress": {
+        "cancelStressRounds": 50,
+        "dashFuzzCases": 200,
+        "m3u8AndAESFuzzCases": 200,
+        "mpegTSFuzzCases": 500,
+        "totalCrashFreeCases": 1150,
+        "urlAndParserFuzzCases": 200
+      }
+    }
+  },
+  "details": {
+    "files": [
+      {
+        "path": "wBlockCoreService/DASHManifestModels.swift",
+        "layer": "core",
+        "totalLines": 232,
+        "codeLoc": 196,
+        "functionCount": 7,
+        "maxFuncLoc": 36,
+        "maxComplexity": 15,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/DASHManifestParser.swift",
+        "layer": "core",
+        "totalLines": 464,
+        "codeLoc": 420,
+        "functionCount": 24,
+        "maxFuncLoc": 44,
+        "maxComplexity": 26,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/DASHSegmentMaterializer.swift",
+        "layer": "core",
+        "totalLines": 211,
+        "codeLoc": 187,
+        "functionCount": 6,
+        "maxFuncLoc": 64,
+        "maxComplexity": 13,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/M3U8AESDecryptor.swift",
+        "layer": "core",
+        "totalLines": 91,
+        "codeLoc": 75,
+        "functionCount": 2,
+        "maxFuncLoc": 44,
+        "maxComplexity": 7,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "CommonCrypto",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/M3U8PlaylistModels.swift",
+        "layer": "core",
+        "totalLines": 301,
+        "codeLoc": 260,
+        "functionCount": 11,
+        "maxFuncLoc": 21,
+        "maxComplexity": 10,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/M3U8PlaylistParser.swift",
+        "layer": "core",
+        "totalLines": 295,
+        "codeLoc": 264,
+        "functionCount": 8,
+        "maxFuncLoc": 96,
+        "maxComplexity": 25,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/MPEGTSFormatParsers.swift",
+        "layer": "core",
+        "totalLines": 271,
+        "codeLoc": 249,
+        "functionCount": 9,
+        "maxFuncLoc": 39,
+        "maxComplexity": 16,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AudioToolbox",
+          "CoreFoundation",
+          "CoreMedia",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/MPEGTSStreamDemuxer.swift",
+        "layer": "core",
+        "totalLines": 496,
+        "codeLoc": 435,
+        "functionCount": 16,
+        "maxFuncLoc": 56,
+        "maxComplexity": 21,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AudioToolbox",
+          "CoreFoundation",
+          "CoreMedia",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/MediaDescriptor.swift",
+        "layer": "core",
+        "totalLines": 275,
+        "codeLoc": 247,
+        "functionCount": 11,
+        "maxFuncLoc": 25,
+        "maxComplexity": 14,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/StreamingTSRemuxSession.swift",
+        "layer": "core",
+        "totalLines": 463,
+        "codeLoc": 410,
+        "functionCount": 18,
+        "maxFuncLoc": 44,
+        "maxComplexity": 19,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "CoreMedia",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDASHDownloadEngine.swift",
+        "layer": "core",
+        "totalLines": 330,
+        "codeLoc": 288,
+        "functionCount": 8,
+        "maxFuncLoc": 91,
+        "maxComplexity": 11,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDownloadManager.swift",
+        "layer": "core",
+        "totalLines": 495,
+        "codeLoc": 425,
+        "functionCount": 26,
+        "maxFuncLoc": 65,
+        "maxComplexity": 13,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Combine",
+          "Foundation",
+          "os.log"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDownloadModels.swift",
+        "layer": "core",
+        "totalLines": 485,
+        "codeLoc": 436,
+        "functionCount": 15,
+        "maxFuncLoc": 45,
+        "maxComplexity": 13,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "CryptoKit",
+          "Foundation",
+          "WBEngine"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDownloadPreferences.swift",
+        "layer": "core",
+        "totalLines": 134,
+        "codeLoc": 104,
+        "functionCount": 15,
+        "maxFuncLoc": 13,
+        "maxComplexity": 4,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoHLSDownloadEngine.swift",
+        "layer": "core",
+        "totalLines": 447,
+        "codeLoc": 399,
+        "functionCount": 14,
+        "maxFuncLoc": 92,
+        "maxComplexity": 13,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoHTTPTransport.swift",
+        "layer": "core",
+        "totalLines": 317,
+        "codeLoc": 283,
+        "functionCount": 12,
+        "maxFuncLoc": 40,
+        "maxComplexity": 11,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoRangeDownloadEngine.swift",
+        "layer": "core",
+        "totalLines": 341,
+        "codeLoc": 301,
+        "functionCount": 13,
+        "maxFuncLoc": 81,
+        "maxComplexity": 12,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Darwin",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoRemuxer.swift",
+        "layer": "core",
+        "totalLines": 241,
+        "codeLoc": 204,
+        "functionCount": 9,
+        "maxFuncLoc": 35,
+        "maxComplexity": 5,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "CoreFoundation",
+          "CoreMedia",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoStreamingDownloader.swift",
+        "layer": "core",
+        "totalLines": 259,
+        "codeLoc": 234,
+        "functionCount": 7,
+        "maxFuncLoc": 54,
+        "maxComplexity": 14,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/WebPageVideoModels.swift",
+        "layer": "core",
+        "totalLines": 182,
+        "codeLoc": 103,
+        "functionCount": 3,
+        "maxFuncLoc": 27,
+        "maxComplexity": 5,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/WebPageVideoParser.swift",
+        "layer": "core",
+        "totalLines": 498,
+        "codeLoc": 435,
+        "functionCount": 22,
+        "maxFuncLoc": 73,
+        "maxComplexity": 16,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation",
+          "WebKit"
+        ]
+      },
+      {
+        "path": "wBlock/AddVideoDownloadSheet.swift",
+        "layer": "ui",
+        "totalLines": 361,
+        "codeLoc": 325,
+        "functionCount": 10,
+        "maxFuncLoc": 42,
+        "maxComplexity": 10,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AppKit",
+          "UIKit",
+          "SwiftUI",
+          "wBlockCoreService"
+        ]
+      },
+      {
+        "path": "wBlock/VideoDownloadRowViews.swift",
+        "layer": "ui",
+        "totalLines": 399,
+        "codeLoc": 353,
+        "functionCount": 1,
+        "maxFuncLoc": 9,
+        "maxComplexity": 4,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "SwiftUI",
+          "wBlockCoreService"
+        ]
+      },
+      {
+        "path": "wBlock/VideoDownloadsExportActions.swift",
+        "layer": "ui",
+        "totalLines": 197,
+        "codeLoc": 172,
+        "functionCount": 12,
+        "maxFuncLoc": 32,
+        "maxComplexity": 6,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "SwiftUI",
+          "UniformTypeIdentifiers",
+          "wBlockCoreService",
+          "AppKit",
+          "Photos",
+          "UIKit"
+        ]
+      },
+      {
+        "path": "wBlock/VideoDownloadsSheets.swift",
+        "layer": "ui",
+        "totalLines": 349,
+        "codeLoc": 323,
+        "functionCount": 7,
+        "maxFuncLoc": 77,
+        "maxComplexity": 9,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Combine",
+          "SwiftUI",
+          "UniformTypeIdentifiers",
+          "wBlockCoreService",
+          "UIKit"
+        ]
+      },
+      {
+        "path": "wBlock/VideoDownloadsView.swift",
+        "layer": "ui",
+        "totalLines": 540,
+        "codeLoc": 484,
+        "functionCount": 2,
+        "maxFuncLoc": 16,
+        "maxComplexity": 6,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "SwiftUI",
+          "wBlockCoreService"
+        ]
+      },
+      {
+        "path": "wBlock/VideoPlayerSheet.swift",
+        "layer": "ui",
+        "totalLines": 268,
+        "codeLoc": 232,
+        "functionCount": 11,
+        "maxFuncLoc": 34,
+        "maxComplexity": 7,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "AVKit",
+          "Combine",
+          "SwiftUI",
+          "wBlockCoreService",
+          "AppKit",
+          "UIKit"
+        ]
+      },
+      {
+        "path": "wBlock/VideoThumbnailCacheView.swift",
+        "layer": "ui",
+        "totalLines": 135,
+        "codeLoc": 113,
+        "functionCount": 3,
+        "maxFuncLoc": 22,
+        "maxComplexity": 6,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "CoreGraphics",
+          "CoreMedia",
+          "SwiftUI"
+        ]
+      },
+      {
+        "path": "extension-src/video-sniffer-extractors.js",
+        "layer": "extension",
+        "totalLines": 332,
+        "codeLoc": 308,
+        "functionCount": 9,
+        "maxFuncLoc": 59,
+        "maxComplexity": 52,
+        "oversizedFunctionCount": 0,
+        "imports": []
+      },
+      {
+        "path": "extension-src/video-sniffer-page.js",
+        "layer": "extension",
+        "totalLines": 473,
+        "codeLoc": 432,
+        "functionCount": 22,
+        "maxFuncLoc": 33,
+        "maxComplexity": 20,
+        "oversizedFunctionCount": 0,
+        "imports": []
+      },
+      {
+        "path": "extension-src/video-sniffer-social-extractors.js",
+        "layer": "extension",
+        "totalLines": 327,
+        "codeLoc": 302,
+        "functionCount": 10,
+        "maxFuncLoc": 58,
+        "maxComplexity": 39,
+        "oversizedFunctionCount": 0,
+        "imports": []
+      },
+      {
+        "path": "extension-src/video-sniffer.js",
+        "layer": "extension",
+        "totalLines": 461,
+        "codeLoc": 409,
+        "functionCount": 21,
+        "maxFuncLoc": 60,
+        "maxComplexity": 30,
+        "oversizedFunctionCount": 0,
+        "imports": []
+      }
+    ],
+    "hardViolations": [],
+    "cohesionDebts": []
+  }
+}

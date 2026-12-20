@@ -1855,19 +1855,36 @@
     runAt: "document_start",
     allFrames: true
   };
+  const VIDEO_SNIFFER_PAGE_SCRIPT = {
+    id: "wblock-video-sniffer-page",
+    js: ["video-sniffer-page.js"],
+    matches: ["<all_urls>"],
+    excludeMatches: CLOUDFLARE_CHALLENGE_EXCLUDES,
+    runAt: "document_start",
+    allFrames: true,
+    world: "MAIN"
+  };
   const tabSniffedVideos = new Map();
   let videoSnifferSync = Promise.resolve();
   let videoSnifferSyncEpoch = 0;
   let lastVideoSnifferSync = 0;
   let lastSyncedVideoSnifferEnabled = null;
   let videoLongPressEnabledState = false;
+  let videoMainHookRegistered = false;
   const isValidHttpVideoUrl = raw => typeof raw === "string" && /^https?:\/\//i.test(raw.trim()) && raw.trim().length <= 8192;
+  const isValidPosterDataUrl = raw => typeof raw === "string" && raw.length > 0 && raw.length <= 48000 && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw);
+  const sanitizeVideoCookieHeader = raw => {
+    if (typeof raw !== "string") return "";
+    const cleaned = raw.replace(/[\r\n]+/g, " ").trim();
+    return cleaned.length > 0 && cleaned.length <= 8192 ? cleaned : "";
+  };
   const sanitizeSniffedVideoItem = item => {
     if (!item || typeof item !== "object") return null;
     const downloadUrl = typeof item.downloadUrl === "string" ? item.downloadUrl.trim() : "";
     if (!isValidHttpVideoUrl(downloadUrl)) return null;
     const audioUrl = typeof item.audioUrl === "string" && isValidHttpVideoUrl(item.audioUrl) ? item.audioUrl.trim() : "";
     const poster = typeof item.poster === "string" && isValidHttpVideoUrl(item.poster) ? item.poster.trim() : "";
+    const posterDataUrl = !poster && isValidPosterDataUrl(item.posterDataUrl) ? item.posterDataUrl : "";
     const pageUrl = typeof item.pageUrl === "string" && isValidHttpVideoUrl(item.pageUrl) ? item.pageUrl.trim() : "";
     const referer = typeof item.referer === "string" && isValidHttpVideoUrl(item.referer) ? item.referer.trim() : pageUrl;
     const rawQualities = Array.isArray(item.qualityList) ? item.qualityList : [];
@@ -1891,6 +1908,7 @@
       id: typeof item.id === "string" && item.id ? item.id.slice(0, 120) : downloadUrl.slice(0, 120),
       title: typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 160) : "Video",
       poster,
+      posterDataUrl,
       downloadUrl,
       audioUrl,
       format: typeof item.format === "string" && item.format.trim() ? item.format.trim().slice(0, 12) : "MP4",
@@ -1927,7 +1945,11 @@
     const frameMap = tabSniffedVideos.get(tabId);
     if (!frameMap || frameMap.size === 0) return [];
     const byUrl = new Map();
-    const sortedFrames = Array.from(frameMap.entries()).sort((a, b) => a[0] - b[0]);
+    const sortedFrames = Array.from(frameMap.entries()).sort((a, b) => {
+      if (a[0] === -1) return 1;
+      if (b[0] === -1) return -1;
+      return a[0] - b[0];
+    });
     for (const [, list] of sortedFrames) {
       for (const item of list) {
         const existing = byUrl.get(item.downloadUrl);
@@ -1938,6 +1960,55 @@
     }
     return Array.from(byUrl.values()).slice(0, 30);
   };
+  const WEB_REQUEST_SEG_NOISE_RE = /\.(?:ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|css|js|json|woff2?)(?:$|[?#])/i;
+  const recordWebRequestVideoCandidate = (details) => {
+    try {
+      if (lastSyncedVideoSnifferEnabled === false || !details || typeof details.tabId !== "number" || details.tabId < 0) return;
+      const url = typeof details.url === "string" ? details.url : "";
+      if (!url || !/^https?:\/\//i.test(url) || WEB_REQUEST_SEG_NOISE_RE.test(url)) return;
+      if (/googlevideo\.com\/videoplayback/i.test(url)) return;
+      if (isCloudflareChallengeURL(url) || isCloudflareChallengeURL(details.initiator || details.documentUrl || "")) return;
+      const headers = Array.isArray(details.responseHeaders) ? details.responseHeaders : [];
+      const ctHeader = headers.find(h => h && typeof h.name === "string" && h.name.toLowerCase() === "content-type");
+      const ct = typeof ctHeader?.value === "string" ? ctHeader.value.toLowerCase() : "";
+      let format = "";
+      if (ct.includes("mpegurl") || /\.m3u8(?:$|[?#])/i.test(url)) format = "HLS";
+      else if (ct.includes("dash+xml") || ct.includes("vnd.mpeg.dash") || /\.mpd(?:$|[?#])/i.test(url)) format = "DASH";
+      else if (ct.includes("video/mp4") || ct.includes("video/quicktime") || ct.includes("video/webm")) format = "MP4";
+      if (!format) return;
+      const pageUrl = typeof details.documentUrl === "string" && /^https?:\/\//i.test(details.documentUrl) ? details.documentUrl : url;
+      let host = "";
+      try { host = new URL(pageUrl).hostname.toLowerCase(); } catch (_) {}
+      const normalized = sanitizeSniffedVideoItem({
+        id: `wr:${url}`,
+        title: host || "Video",
+        downloadUrl: url,
+        format,
+        host,
+        pageUrl,
+        referer: pageUrl,
+        qualityList: []
+      });
+      if (!normalized) return;
+      let frameMap = tabSniffedVideos.get(details.tabId);
+      if (!frameMap) {
+        frameMap = new Map();
+        tabSniffedVideos.set(details.tabId, frameMap);
+      }
+      const existingList = frameMap.get(-1) || [];
+      if (existingList.some(v => v.downloadUrl === normalized.downloadUrl)) return;
+      frameMap.set(-1, [...existingList, normalized].slice(-12));
+    } catch (_) {}
+  };
+  try {
+    if (browser.webRequest && browser.webRequest.onHeadersReceived && typeof browser.webRequest.onHeadersReceived.addListener === "function") {
+      browser.webRequest.onHeadersReceived.addListener(
+        recordWebRequestVideoCandidate,
+        { urls: ["http://*/*", "https://*/*"] },
+        ["responseHeaders"]
+      );
+    }
+  } catch (_) {}
   const syncVideoSnifferScripts = (force = false, preloaded = null) => {
     if (!browser.scripting || typeof browser.scripting.registerContentScripts !== "function") {
       return Promise.resolve();
@@ -1972,19 +2043,38 @@
       }
       if (lastSyncedVideoSnifferEnabled === response.enabled) return;
       lastSyncedVideoSnifferEnabled = null;
-      const ids = [VIDEO_SNIFFER_SCRIPT.id];
+      const ids = [VIDEO_SNIFFER_SCRIPT.id, VIDEO_SNIFFER_PAGE_SCRIPT.id];
       const installedScripts = await browser.scripting.getRegisteredContentScripts({ ids }).catch(() => []);
-      const scriptLoaded = Array.isArray(installedScripts) && installedScripts.length > 0;
+      const installedById = new Map((Array.isArray(installedScripts) ? installedScripts : []).map(s => [s.id, s]));
+      const isoLoaded = installedById.has(VIDEO_SNIFFER_SCRIPT.id);
+      const mainLoaded = installedById.has(VIDEO_SNIFFER_PAGE_SCRIPT.id);
       if (!response.enabled) {
-        if (scriptLoaded) await browser.scripting.unregisterContentScripts({ ids });
+        const toRemove = ids.filter(id => installedById.has(id));
+        if (toRemove.length > 0) await browser.scripting.unregisterContentScripts({ ids: toRemove });
+        videoMainHookRegistered = false;
         if (epoch === videoSnifferSyncEpoch) lastSyncedVideoSnifferEnabled = false;
         return;
       }
-      const scriptCurrent = scriptLoaded
-        && sameStringList(installedScripts[0]?.excludeMatches, VIDEO_SNIFFER_SCRIPT.excludeMatches);
-      if (!scriptCurrent) {
-        if (scriptLoaded) await browser.scripting.unregisterContentScripts({ ids });
+      const isoCurrent = isoLoaded
+        && sameStringList(installedById.get(VIDEO_SNIFFER_SCRIPT.id)?.excludeMatches, VIDEO_SNIFFER_SCRIPT.excludeMatches);
+      if (!isoCurrent) {
+        if (isoLoaded) await browser.scripting.unregisterContentScripts({ ids: [VIDEO_SNIFFER_SCRIPT.id] });
         await browser.scripting.registerContentScripts([VIDEO_SNIFFER_SCRIPT]);
+      }
+      const mainCurrent = mainLoaded
+        && installedById.get(VIDEO_SNIFFER_PAGE_SCRIPT.id)?.world === "MAIN"
+        && sameStringList(installedById.get(VIDEO_SNIFFER_PAGE_SCRIPT.id)?.excludeMatches, VIDEO_SNIFFER_PAGE_SCRIPT.excludeMatches);
+      if (mainCurrent) {
+        videoMainHookRegistered = true;
+      } else {
+        try {
+          if (mainLoaded) await browser.scripting.unregisterContentScripts({ ids: [VIDEO_SNIFFER_PAGE_SCRIPT.id] });
+          await browser.scripting.registerContentScripts([VIDEO_SNIFFER_PAGE_SCRIPT]);
+          videoMainHookRegistered = true;
+        } catch (_) {
+          // Older Safari runtimes that reject world:"MAIN" in registerContentScripts fall back to on-demand executeScript.
+          videoMainHookRegistered = false;
+        }
       }
       if (epoch === videoSnifferSyncEpoch) lastSyncedVideoSnifferEnabled = true;
     }).catch(error => {
@@ -1998,7 +2088,45 @@
   const SINGLEFILE_MAX_ARCHIVE_BYTES = 45 * 1024 * 1024;
   const SINGLEFILE_NATIVE_CHUNK_BYTES = 384 * 1024;
   const SINGLEFILE_FETCH_TIMEOUT_MS = 15000;
+  const SINGLEFILE_HOOKS_SCRIPT = {
+    id: "wblock-singlefile-hooks",
+    js: ["singlefile/single-file-hooks-frames.js"],
+    matches: ["<all_urls>"],
+    excludeMatches: CLOUDFLARE_CHALLENGE_EXCLUDES,
+    allFrames: true,
+    runAt: "document_start",
+    world: "MAIN"
+  };
+  let singleFileHooksSync = Promise.resolve();
+  let lastSyncedSingleFileHooksEnabled = null;
+  let singleFileHooksSyncEpoch = 0;
+  let cachedSingleFileZipAssets = null;
   const tabSingleFileProgress = new Map();
+  const singleFileLazyTimeouts = new Map();
+  const singleFileArchiveStreams = new Map();
+  const clearSingleFileLazyTimeoutsForTab = tabId => {
+    const tabMap = singleFileLazyTimeouts.get(tabId);
+    if (!tabMap) return;
+    for (const frameMap of tabMap.values()) {
+      for (const timerId of frameMap.values()) {
+        clearTimeout(timerId);
+      }
+    }
+    singleFileLazyTimeouts.delete(tabId);
+  };
+  const getSingleFileLazyFrameTimeouts = (tabId, frameId, create) => {
+    let tabMap = singleFileLazyTimeouts.get(tabId);
+    if (!tabMap && create) {
+      tabMap = new Map();
+      singleFileLazyTimeouts.set(tabId, tabMap);
+    }
+    let frameMap = tabMap && tabMap.get(frameId);
+    if (!frameMap && create) {
+      frameMap = new Map();
+      tabMap.set(frameId, frameMap);
+    }
+    return frameMap;
+  };
   const singleFileBytesToBase64 = bytes => {
     if (!bytes || bytes.length === 0) return "";
     const chunkSize = 0x8000;
@@ -2009,15 +2137,27 @@
     }
     return btoa(parts.join(""));
   };
-  const readSingleFileOptions = async () => {
+  const singleFileBase64ToBytes = b64 => {
+    if (typeof b64 !== "string" || !b64) return new Uint8Array(0);
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  };
+  const readSingleFileOptions = async preloadedStorage => {
     const defaults = {
       removeScripts: true,
       removeHiddenElements: true,
+      removeUnusedStyles: true,
       removeAlternativeFonts: true,
       removeAlternativeImages: true,
       removeFrames: false,
       loadDeferredImages: true,
       compressHTML: true,
+      compressContent: false,
+      captureHooksEnabled: true,
       blockExternalRequests: true,
       insertInfobar: true,
       saveToApp: true,
@@ -2025,15 +2165,78 @@
       maxResourceSizeMB: 10
     };
     try {
-      const stored = browser.storage?.local?.get
-        ? await browser.storage.local.get(SINGLEFILE_OPTIONS_STORAGE_KEY)
-        : null;
+      const stored = preloadedStorage && typeof preloadedStorage === "object"
+        ? preloadedStorage
+        : (browser.storage?.local?.get
+          ? await browser.storage.local.get(SINGLEFILE_OPTIONS_STORAGE_KEY)
+          : null);
       const saved = stored && stored[SINGLEFILE_OPTIONS_STORAGE_KEY];
       if (saved && typeof saved === "object") {
         return { ...defaults, ...saved };
       }
     } catch (_) {}
     return defaults;
+  };
+  const syncSingleFileHooksScript = (force = false, preloadedStorage = null) => {
+    if (!canRegisterNoAutoplay) return singleFileHooksSync;
+    const epoch = singleFileHooksSyncEpoch;
+    singleFileHooksSync = singleFileHooksSync.then(async () => {
+      const resolvedStorage = preloadedStorage ? await preloadedStorage : null;
+      if (epoch !== singleFileHooksSyncEpoch) return;
+      const opts = await readSingleFileOptions(resolvedStorage);
+      if (epoch !== singleFileHooksSyncEpoch) return;
+      const enabled = opts.captureHooksEnabled !== false;
+      if (!force && lastSyncedSingleFileHooksEnabled === enabled) return;
+      const ids = [SINGLEFILE_HOOKS_SCRIPT.id];
+      const installed = await browser.scripting.getRegisteredContentScripts({ ids }).catch(() => []);
+      const isInstalled = installed.length > 0;
+      if (!enabled) {
+        if (isInstalled) {
+          await browser.scripting.unregisterContentScripts({ ids }).catch(() => {});
+        }
+        if (epoch === singleFileHooksSyncEpoch) lastSyncedSingleFileHooksEnabled = false;
+        return;
+      }
+      const isCurrent = isInstalled
+        && sameStringList(installed[0]?.js, SINGLEFILE_HOOKS_SCRIPT.js)
+        && sameStringList(installed[0]?.excludeMatches, SINGLEFILE_HOOKS_SCRIPT.excludeMatches);
+      if (!isCurrent) {
+        if (isInstalled) {
+          await browser.scripting.unregisterContentScripts({ ids }).catch(() => {});
+        }
+        try {
+          await browser.scripting.registerContentScripts([{ ...SINGLEFILE_HOOKS_SCRIPT, persistAcrossSessions: true }]);
+        } catch (_) {
+          await browser.scripting.registerContentScripts([SINGLEFILE_HOOKS_SCRIPT]);
+        }
+      }
+      if (epoch === singleFileHooksSyncEpoch) lastSyncedSingleFileHooksEnabled = true;
+    }).catch(error => {
+      lastSyncedSingleFileHooksEnabled = null;
+      console.warn("[wBlock] SingleFile hooks registration failed:", error);
+    });
+    return singleFileHooksSync;
+  };
+  const loadSingleFileZipAssets = async () => {
+    if (cachedSingleFileZipAssets) return cachedSingleFileZipAssets;
+    if (!(browser.runtime && typeof browser.runtime.getURL === "function") || typeof fetch !== "function") {
+      return { zipScript: "", zipWorkerScript: "" };
+    }
+    try {
+      const [zipResp, workerResp] = await Promise.all([
+        fetch(browser.runtime.getURL("singlefile/single-file-zip.min.js")),
+        fetch(browser.runtime.getURL("singlefile/single-file-z-worker.js"))
+      ]);
+      const zipScript = zipResp && zipResp.ok ? await zipResp.text() : "";
+      const zipWorkerScript = workerResp && workerResp.ok ? await workerResp.text() : "";
+      if (zipScript) {
+        cachedSingleFileZipAssets = { zipScript, zipWorkerScript };
+        return cachedSingleFileZipAssets;
+      }
+    } catch (error) {
+      console.warn("[wBlock] Failed to load SingleFileZ zip scripts:", error);
+    }
+    return { zipScript: "", zipWorkerScript: "" };
   };
   const triggerSingleFileSaveInTab = async (tabId, overrideOptions = {}) => {
     if (typeof tabId !== "number" || tabId < 0) {
@@ -2052,10 +2255,34 @@
       ...storedOptions,
       ...(overrideOptions && typeof overrideOptions === "object" ? overrideOptions : {})
     };
+    const isReaderMode = mergedOptions.mode === "reader";
+    const isNativeExport = mergedOptions.exportFormat === "pdf" || mergedOptions.exportFormat === "image";
+    if (mergedOptions.compressContent === true && !isNativeExport) {
+      const zipAssets = await loadSingleFileZipAssets();
+      if (zipAssets.zipScript) {
+        mergedOptions.zipScript = zipAssets.zipScript;
+        mergedOptions.zipWorkerScript = zipAssets.zipWorkerScript;
+      }
+    }
     if (browser.scripting && typeof browser.scripting.executeScript === "function") {
+      if (!mergedOptions.removeFrames && !isReaderMode) {
+        await browser.scripting.executeScript({
+          target: { tabId, allFrames: true },
+          files: ["singlefile/single-file-frames.js", "page-archiver.js"],
+          injectImmediately: true
+        }).catch(() => {});
+      }
+      const topFiles = [
+        "singlefile/single-file-bootstrap.js",
+        "singlefile/single-file.js"
+      ];
+      if (isReaderMode) {
+        topFiles.push("singlefile/Readability.js", "singlefile/Readability-readerable.js");
+      }
+      topFiles.push("page-archiver.js");
       await browser.scripting.executeScript({
         target: { tabId, frameIds: [0] },
-        files: ["page-archiver.js"],
+        files: topFiles,
         injectImmediately: true
       }).catch(() => {});
     }
@@ -2541,7 +2768,8 @@
       return {
         ok: true,
         enabled: lastSyncedVideoSnifferEnabled !== false,
-        longPressEnabled: videoLongPressEnabledState === true
+        longPressEnabled: videoLongPressEnabledState === true,
+        mainHookRegistered: videoMainHookRegistered === true
       };
     }
     if (message && message.action === "wblock:sniffer:injectPageHook") {
@@ -2568,13 +2796,25 @@
       if (typeof tabId !== "number" || tabId < 0) {
         return { ok: true, videos: [] };
       }
-      // Ask live content script in top frame to scan right now; if not yet injected, inject on demand.
+      // Ask live content scripts in top frame and any known subframes to scan right now; if not yet injected, inject on demand.
       let scannedTopVideos = null;
+      const knownFrames = tabSniffedVideos.get(tabId);
+      const extraFrameIds = knownFrames ? Array.from(knownFrames.keys()).filter(fid => fid !== 0) : [];
       try {
         const resp = await browser.tabs.sendMessage(tabId, { type: "wblock:sniffer:scanNow" }, { frameId: 0 });
         if (resp && Array.isArray(resp.videos)) {
           setFrameSniffedVideos(tabId, 0, resp.videos);
           scannedTopVideos = resp.videos;
+        }
+        if (extraFrameIds.length > 0) {
+          await Promise.all(extraFrameIds.map(async fid => {
+            try {
+              const subResp = await browser.tabs.sendMessage(tabId, { type: "wblock:sniffer:scanNow" }, { frameId: fid });
+              if (subResp && Array.isArray(subResp.videos)) {
+                setFrameSniffedVideos(tabId, fid, subResp.videos);
+              }
+            } catch (_) {}
+          }));
         }
       } catch (_) {
         if (lastSyncedVideoSnifferEnabled !== false && browser.scripting && typeof browser.scripting.executeScript === "function") {
@@ -2602,12 +2842,27 @@
       const merged = getMergedTabSniffedVideos(tabId);
       return { ok: true, videos: merged.length > 0 ? merged : (Array.isArray(scannedTopVideos) ? scannedTopVideos : []) };
     }
+    if (message && message.action === "wblock:sniffer:togglePiP") {
+      const tabId = typeof message.tabId === "number" ? message.tabId : sender.tab?.id;
+      if (typeof tabId !== "number" || tabId < 0) return { ok: false, error: "Invalid tab" };
+      const knownFrames = tabSniffedVideos.get(tabId);
+      const frameIds = [0, ...(knownFrames ? Array.from(knownFrames.keys()).filter(fid => fid !== 0) : [])];
+      for (const fid of frameIds) {
+        try {
+          const resp = await browser.tabs.sendMessage(tabId, { type: "wblock:sniffer:togglePiP" }, { frameId: fid });
+          if (resp && resp.ok === true) return resp;
+        } catch (_) {}
+      }
+      return { ok: false, error: "Picture-in-Picture unavailable" };
+    }
     if (message && message.action === "wblock:sniffer:downloadFromPage") {
       const tabId = sender.tab?.id;
       const normalized = sanitizeSniffedVideoItem(message.video);
       if (!normalized) {
         return { ok: false, error: "Invalid video URL" };
       }
+      const cookie = sanitizeVideoCookieHeader(message.video?.cookie);
+      const userAgent = typeof message.video?.userAgent === "string" ? message.video.userAgent.trim().slice(0, 512) : "";
       const nativeReq = {
         action: "enqueueVideoDownload",
         title: normalized.title,
@@ -2617,6 +2872,9 @@
         host: normalized.host || undefined,
         pageUrl: normalized.pageUrl || undefined,
         referer: normalized.referer || undefined,
+        cookie: cookie || undefined,
+        userAgent: userAgent || undefined,
+        streamKind: normalized.format === "HLS" ? "hls" : (normalized.format === "DASH" ? "dash" : undefined),
         qualityLabel: typeof message.video?.qualityLabel === "string" ? message.video.qualityLabel.slice(0, 32) : normalized.format
       };
       const nativeResp = await sendPriorityNativeMessage(nativeReq).catch(() => null);
@@ -2632,6 +2890,72 @@
         return { ok: true, openedBy: "tab" };
       }
       return { ok: false, error: "Unable to open wBlock" };
+    }
+    // single-file-core frame-tree, lazy-timeout, and cross-origin subframe fetch relays.
+    if (message && typeof message.method === "string") {
+      if (message.method === "singlefile.frameTree.initResponse"
+        || message.method === "singlefile.frameTree.ackInitRequest"
+        || message.method === "singlefile.frameTree.getOptions") {
+        const tabId = sender?.tab?.id;
+        if (typeof tabId !== "number" || !browser.tabs || typeof browser.tabs.sendMessage !== "function") {
+          return {};
+        }
+        if (message.method === "singlefile.frameTree.getOptions") {
+          return await browser.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => ({}));
+        }
+        await browser.tabs.sendMessage(tabId, message, { frameId: 0 }).catch(() => {});
+        return {};
+      }
+      if (message.method === "singlefile.fetchFrame") {
+        const tabId = sender?.tab?.id;
+        if (typeof tabId !== "number" || !browser.tabs || typeof browser.tabs.sendMessage !== "function") {
+          return { error: "Missing tab for frame fetch" };
+        }
+        return await browser.tabs.sendMessage(tabId, message).catch(error => ({
+          error: String(error && error.message ? error.message : error)
+        }));
+      }
+      if (message.method === "singlefile.lazyTimeout.setTimeout") {
+        const tabId = sender?.tab?.id;
+        const frameId = typeof sender?.frameId === "number" ? sender.frameId : 0;
+        if (typeof tabId === "number") {
+          const frameTimeouts = getSingleFileLazyFrameTimeouts(tabId, frameId, true);
+          const prev = frameTimeouts.get(message.type);
+          if (prev) clearTimeout(prev);
+          const delay = Math.max(0, Math.min(30000, Number(message.delay) || 0));
+          const timerId = setTimeout(() => {
+            if (frameTimeouts.get(message.type) === timerId) {
+              frameTimeouts.delete(message.type);
+            }
+            if (browser.tabs && typeof browser.tabs.sendMessage === "function") {
+              browser.tabs.sendMessage(tabId, {
+                method: "singlefile.lazyTimeout.onTimeout",
+                type: message.type,
+                id: message.id
+              }, { frameId }).catch(() => {});
+            }
+          }, delay);
+          frameTimeouts.set(message.type, timerId);
+        }
+        return {};
+      }
+      if (message.method === "singlefile.lazyTimeout.clearTimeout") {
+        const tabId = sender?.tab?.id;
+        const frameId = typeof sender?.frameId === "number" ? sender.frameId : 0;
+        if (typeof tabId === "number") {
+          const frameTimeouts = getSingleFileLazyFrameTimeouts(tabId, frameId, false);
+          if (frameTimeouts) {
+            const prev = frameTimeouts.get(message.type);
+            if (prev) clearTimeout(prev);
+            frameTimeouts.delete(message.type);
+          }
+        }
+        return {};
+      }
+    }
+    if (message && message.action === "wblock:singlefile:syncHooks") {
+      await syncSingleFileHooksScript(true);
+      return { ok: true };
     }
     if (message && message.action === "wblock:singlefile:savePage") {
       const isPopup = sender && !sender.tab && (sender.url === POPUP_BASE_URL
@@ -2683,20 +3007,65 @@
         Math.max(1024, Number(message.maxBytes) || 10 * 1024 * 1024),
         SINGLEFILE_MAX_FETCH_BYTES
       );
+      const validReferer = typeof message.referer === "string" && isValidHttpVideoUrl(message.referer)
+        ? message.referer.trim()
+        : "";
+      const acceptHeader = typeof message.accept === "string" && message.accept.trim().length > 0 && message.accept.length <= 256
+        ? message.accept.trim()
+        : "";
+      const tryNativeRefererFallback = async (reason) => {
+        if (!validReferer) return { ok: false, error: reason };
+        try {
+          const nativeRes = await sendPriorityNativeMessage({
+            action: "fetchSingleFileResource",
+            url: rawUrl,
+            referer: validReferer,
+            ...(acceptHeader ? { accept: acceptHeader } : {}),
+            maxBytes
+          });
+          if (nativeRes && nativeRes.ok === true && typeof nativeRes.base64 === "string") {
+            const mimeType = typeof nativeRes.mimeType === "string" ? nativeRes.mimeType : "";
+            const status = Number(nativeRes.status) || 200;
+            const finalUrl = typeof nativeRes.url === "string" && nativeRes.url ? nativeRes.url : rawUrl;
+            const headers = mimeType ? [["content-type", mimeType]] : [];
+            if (message.asText === true) {
+              const decoded = singleFileBase64ToBytes(nativeRes.base64);
+              const text = typeof TextDecoder === "function"
+                ? new TextDecoder("utf-8").decode(decoded)
+                : String.fromCharCode.apply(null, decoded);
+              return { ok: true, status, url: finalUrl, mimeType, headers, text, byteLength: decoded.byteLength };
+            }
+            return {
+              ok: true,
+              status,
+              url: finalUrl,
+              mimeType,
+              headers,
+              base64: nativeRes.base64,
+              byteLength: Number(nativeRes.byteLength) || Math.floor(nativeRes.base64.length * 0.75)
+            };
+          }
+        } catch (_) {}
+        return { ok: false, error: reason };
+      };
+
       let timeoutId = null;
       const controller = typeof AbortController === "function" ? new AbortController() : null;
       if (controller) {
         timeoutId = setTimeout(() => controller.abort(), SINGLEFILE_FETCH_TIMEOUT_MS);
       }
       try {
+        // Never set cross-origin RequestInit.referrer from safari-web-extension:// (Fetch spec throws TypeError).
         const fetchOpts = { credentials: "include", cache: "force-cache" };
         if (controller) fetchOpts.signal = controller.signal;
-        if (typeof message.referer === "string" && isValidHttpVideoUrl(message.referer)) {
-          fetchOpts.referrer = message.referer;
-        }
+        if (acceptHeader) fetchOpts.headers = { Accept: acceptHeader };
         const resp = await fetch(rawUrl, fetchOpts);
         if (!resp || !resp.ok) {
-          return { ok: false, error: `HTTP ${resp ? resp.status : 0}` };
+          const status = resp ? resp.status : 0;
+          if (status === 401 || status === 403 || status === 404 || status === 0) {
+            return await tryNativeRefererFallback(`HTTP ${status}`);
+          }
+          return { ok: false, status, error: `HTTP ${status}` };
         }
         const declaredLen = Number(resp.headers && resp.headers.get ? resp.headers.get("content-length") : 0);
         if (declaredLen > maxBytes) {
@@ -2705,6 +3074,12 @@
         const mimeType = resp.headers && resp.headers.get
           ? String(resp.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
           : "";
+        const rawHeaders = [];
+        if (resp.headers && typeof resp.headers.forEach === "function") {
+          resp.headers.forEach((value, name) => rawHeaders.push([name, value]));
+        } else if (mimeType) {
+          rawHeaders.push(["content-type", mimeType]);
+        }
         let bytes;
         if (resp.body && typeof resp.body.getReader === "function") {
           const reader = resp.body.getReader();
@@ -2734,39 +3109,188 @@
           }
           bytes = new Uint8Array(buf);
         }
+        const finalUrl = resp.url || rawUrl;
         if (message.asText === true) {
           const text = typeof TextDecoder === "function"
             ? new TextDecoder("utf-8").decode(bytes)
             : String.fromCharCode.apply(null, bytes);
-          return { ok: true, mimeType, text, byteLength: bytes.byteLength };
+          return { ok: true, status: resp.status || 200, url: finalUrl, mimeType, headers: rawHeaders, text, byteLength: bytes.byteLength };
         }
         return {
           ok: true,
+          status: resp.status || 200,
+          url: finalUrl,
           mimeType,
+          headers: rawHeaders,
           base64: singleFileBytesToBase64(bytes),
           byteLength: bytes.byteLength
         };
       } catch (error) {
-        return { ok: false, error: String(error && error.message ? error.message : error) };
+        return await tryNativeRefererFallback(String(error && error.message ? error.message : error));
       } finally {
         if (timeoutId !== null) clearTimeout(timeoutId);
       }
+    }
+    if (message && message.action === "wblock:singlefile:beginArchiveStream") {
+      if (!sender || !sender.tab || typeof sender.url !== "string"
+        || !/^https?:\/\//i.test(sender.url) || isCloudflareChallengeURL(sender.url)) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Archive upload requires a verified web tab" };
+      }
+      const totalBytes = Number(message.totalBytes) || 0;
+      if (totalBytes <= 0 || totalBytes > SINGLEFILE_MAX_ARCHIVE_BYTES) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Archived page exceeds native storage limit" };
+      }
+      const pageUrl = typeof message.url === "string" && isValidHttpVideoUrl(message.url)
+        ? message.url.trim()
+        : sender.url;
+      const uploadId = `sf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      const totalNativeChunks = Math.max(1, Math.ceil(totalBytes / SINGLEFILE_NATIVE_CHUNK_BYTES));
+      const rawViewportWidth = Number(message.viewportWidth);
+      const viewportWidth = Number.isFinite(rawViewportWidth) && rawViewportWidth >= 240 && rawViewportWidth <= 4096
+        ? Math.round(rawViewportWidth)
+        : undefined;
+      try {
+        const beginResp = await sendPriorityNativeMessage({
+          action: "beginSavedPageUpload",
+          uploadId,
+          title: typeof message.title === "string" ? message.title.slice(0, 200) : "Saved Page",
+          url: pageUrl,
+          host: typeof message.host === "string" ? message.host.slice(0, 128) : "",
+          filename: typeof message.filename === "string" ? message.filename.slice(0, 200) : "Saved Page.html",
+          totalChunks: totalNativeChunks,
+          totalBytes,
+          resourceCount: Math.max(0, Number(message.resourceCount) || 0),
+          selectionOnly: message.selectionOnly === true,
+          ...(viewportWidth !== undefined ? { viewportWidth } : {}),
+          savedAt: typeof message.savedAt === "string" ? message.savedAt : new Date().toISOString()
+        });
+        if (!beginResp || beginResp.ok !== true) {
+          return {
+            ok: false,
+            fallbackToBrowserDownload: true,
+            error: (beginResp && beginResp.error) || "Native archive unavailable"
+          };
+        }
+        singleFileArchiveStreams.set(uploadId, {
+          tabId: sender.tab.id,
+          nextNativeChunkIndex: 0,
+          totalNativeChunks,
+          pendingBytes: new Uint8Array(0)
+        });
+        return { ok: true, uploadId };
+      } catch (error) {
+        return { ok: false, fallbackToBrowserDownload: true, error: String(error && error.message ? error.message : error) };
+      }
+    }
+    if (message && message.action === "wblock:singlefile:appendArchiveStream") {
+      const uploadId = typeof message.uploadId === "string" ? message.uploadId : "";
+      const stream = singleFileArchiveStreams.get(uploadId);
+      if (!stream || sender?.tab?.id !== stream.tabId || typeof message.dataBase64 !== "string") {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Invalid archive stream chunk" };
+      }
+      try {
+        const incoming = singleFileBase64ToBytes(message.dataBase64);
+        let combined;
+        if (stream.pendingBytes.byteLength > 0) {
+          combined = new Uint8Array(stream.pendingBytes.byteLength + incoming.byteLength);
+          combined.set(stream.pendingBytes, 0);
+          combined.set(incoming, stream.pendingBytes.byteLength);
+        } else {
+          combined = incoming;
+        }
+        let offset = 0;
+        while (offset + SINGLEFILE_NATIVE_CHUNK_BYTES <= combined.byteLength) {
+          const slice = combined.subarray(offset, offset + SINGLEFILE_NATIVE_CHUNK_BYTES);
+          const chunkResp = await sendPriorityNativeMessage({
+            action: "appendSavedPageChunk",
+            uploadId,
+            chunkIndex: stream.nextNativeChunkIndex,
+            data: singleFileBytesToBase64(slice)
+          });
+          if (!chunkResp || chunkResp.ok !== true) {
+            singleFileArchiveStreams.delete(uploadId);
+            await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+            return { ok: false, fallbackToBrowserDownload: true, error: (chunkResp && chunkResp.error) || "Chunk upload failed" };
+          }
+          stream.nextNativeChunkIndex += 1;
+          offset += SINGLEFILE_NATIVE_CHUNK_BYTES;
+        }
+        stream.pendingBytes = offset < combined.byteLength ? combined.slice(offset) : new Uint8Array(0);
+        return { ok: true };
+      } catch (error) {
+        singleFileArchiveStreams.delete(uploadId);
+        await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+        return { ok: false, fallbackToBrowserDownload: true, error: String(error && error.message ? error.message : error) };
+      }
+    }
+    if (message && message.action === "wblock:singlefile:finishArchiveStream") {
+      const uploadId = typeof message.uploadId === "string" ? message.uploadId : "";
+      const stream = singleFileArchiveStreams.get(uploadId);
+      if (!stream || sender?.tab?.id !== stream.tabId) {
+        return { ok: false, fallbackToBrowserDownload: true, error: "Archive stream not found" };
+      }
+      singleFileArchiveStreams.delete(uploadId);
+      const rawExportFormat = typeof message.exportFormat === "string" ? message.exportFormat.toLowerCase() : "";
+      const exportFormat = rawExportFormat === "pdf" || rawExportFormat === "image" ? rawExportFormat : undefined;
+      try {
+        if (stream.pendingBytes.byteLength > 0) {
+          const chunkResp = await sendPriorityNativeMessage({
+            action: "appendSavedPageChunk",
+            uploadId,
+            chunkIndex: stream.nextNativeChunkIndex,
+            data: singleFileBytesToBase64(stream.pendingBytes)
+          });
+          if (!chunkResp || chunkResp.ok !== true) {
+            await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+            return { ok: false, fallbackToBrowserDownload: true, error: (chunkResp && chunkResp.error) || "Chunk upload failed" };
+          }
+        }
+        const finishResp = await sendPriorityNativeMessage({
+          action: "finishSavedPageUpload",
+          uploadId,
+          ...(exportFormat ? { exportFormat } : {})
+        });
+        updateCachedAppScheme(finishResp);
+        if (!finishResp || finishResp.ok !== true) {
+          return { ok: false, fallbackToBrowserDownload: true, error: (finishResp && finishResp.error) || "Failed to finalize saved page" };
+        }
+        return finishResp;
+      } catch (error) {
+        await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+        return { ok: false, fallbackToBrowserDownload: true, error: String(error && error.message ? error.message : error) };
+      }
+    }
+    if (message && message.action === "wblock:singlefile:cancelArchiveStream") {
+      const uploadId = typeof message.uploadId === "string" ? message.uploadId : "";
+      singleFileArchiveStreams.delete(uploadId);
+      if (uploadId) {
+        await sendPriorityNativeMessage({ action: "cancelSavedPageUpload", uploadId }).catch(() => {});
+      }
+      return { ok: true };
     }
     if (message && message.action === "wblock:singlefile:storeNativeArchive") {
       if (!sender || !sender.tab || typeof sender.url !== "string"
         || !/^https?:\/\//i.test(sender.url) || isCloudflareChallengeURL(sender.url)) {
         return { ok: false, fallbackToBrowserDownload: true, error: "Archive upload requires a verified web tab" };
       }
-      const html = typeof message.html === "string" ? message.html : "";
-      if (!html) {
+      let bytes;
+      if (typeof message.binaryBase64 === "string" && message.binaryBase64.length > 0) {
+        bytes = singleFileBase64ToBytes(message.binaryBase64);
+      } else {
+        const html = typeof message.html === "string" ? message.html : "";
+        if (!html) {
+          return { ok: false, fallbackToBrowserDownload: true, error: "Empty HTML payload" };
+        }
+        bytes = typeof TextEncoder === "function"
+          ? new TextEncoder().encode(html)
+          : Uint8Array.from(Array.from(html, c => c.charCodeAt(0) & 0xff));
+      }
+      if (!bytes || bytes.byteLength === 0) {
         return { ok: false, fallbackToBrowserDownload: true, error: "Empty HTML payload" };
       }
       const pageUrl = typeof message.url === "string" && isValidHttpVideoUrl(message.url)
         ? message.url.trim()
         : sender.url;
-      const bytes = typeof TextEncoder === "function"
-        ? new TextEncoder().encode(html)
-        : Uint8Array.from(Array.from(html, c => c.charCodeAt(0) & 0xff));
       if (bytes.byteLength > SINGLEFILE_MAX_ARCHIVE_BYTES) {
         return { ok: false, fallbackToBrowserDownload: true, error: "Archived page exceeds native storage limit" };
       }
@@ -3730,6 +4254,7 @@
           contentScriptSeenByTab.delete(tab.id);
           tabSniffedVideos.delete(tab.id);
           tabSingleFileProgress.delete(tab.id);
+          clearSingleFileLazyTimeoutsForTab(tab.id);
         }
         if (changeInfo && changeInfo.status && changeInfo.status !== "complete" && !changeInfo.url) {
           return;
@@ -3776,6 +4301,7 @@
         menuCommandsByTab.delete(tabId);
         tabSniffedVideos.delete(tabId);
         tabSingleFileProgress.delete(tabId);
+        clearSingleFileLazyTimeoutsForTab(tabId);
       });
     }
   }
@@ -4388,10 +4914,12 @@
   const resetSyncCachesAndResync = () => {
     clearDocumentStartSessionCache();
     gpcSyncEpoch += 1;
+    singleFileHooksSyncEpoch += 1;
     dnrVerifyEpoch += 1;
     dynamicScriptsSyncEpoch += 1;
     dynamicMutationEpoch += 1;
     lastSyncedGPCEnabled = null;
+    lastSyncedSingleFileHooksEnabled = null;
     lastGPCSync = 0;
     noAutoplayLoaded = null;
     lastNoAutoplaySync = 0;
@@ -4409,6 +4937,7 @@
     scheduleInstallRemoveParamDNRRules(true, { reconcile: true });
     syncNoAutoplayScripts(true);
     syncGlobalPrivacyControl();
+    syncSingleFileHooksScript(true);
     syncDynamicContentScripts(true);
   };
   if (browser.runtime.onInstalled) {
@@ -4424,6 +4953,7 @@
     const ZAP_MENU_ID = "wblock-zap-element";
     const SINGLEFILE_PAGE_MENU_ID = "wblock-singlefile-save-page";
     const SINGLEFILE_SELECTION_MENU_ID = "wblock-singlefile-save-selection";
+    const SINGLEFILE_READER_MENU_ID = "wblock-singlefile-save-reader";
     const SINGLEFILE_PDF_MENU_ID = "wblock-singlefile-save-pdf";
     const SINGLEFILE_IMAGE_MENU_ID = "wblock-singlefile-save-image";
     // Rebuilt on every background start, since the background is non-persistent.
@@ -4444,6 +4974,12 @@
         id: SINGLEFILE_SELECTION_MENU_ID,
         title: browser.i18n.getMessage("context_menu_singlefile_save_selection") || "Save Selection (SingleFile)",
         contexts: ["selection"],
+        documentUrlPatterns: ["http://*/*", "https://*/*"],
+      });
+      zapContextMenus.create({
+        id: SINGLEFILE_READER_MENU_ID,
+        title: browser.i18n.getMessage("context_menu_singlefile_save_reader") || "Save Article (Reader Mode)",
+        contexts: ["page", "link", "image", "video", "audio", "frame"],
         documentUrlPatterns: ["http://*/*", "https://*/*"],
       });
       zapContextMenus.create({
@@ -4478,11 +5014,13 @@
         }, { frameId }).catch(() => {});
         return;
       }
-      if (info.menuItemId === SINGLEFILE_PAGE_MENU_ID || info.menuItemId === SINGLEFILE_SELECTION_MENU_ID) {
-        await triggerSingleFileSaveInTab(tab.id, {
-          mode: info.menuItemId === SINGLEFILE_SELECTION_MENU_ID ? "selection" : "page",
-          downloadInBrowser: true
-        });
+      if (info.menuItemId === SINGLEFILE_PAGE_MENU_ID || info.menuItemId === SINGLEFILE_SELECTION_MENU_ID || info.menuItemId === SINGLEFILE_READER_MENU_ID) {
+        const mode = info.menuItemId === SINGLEFILE_SELECTION_MENU_ID
+          ? "selection"
+          : info.menuItemId === SINGLEFILE_READER_MENU_ID
+            ? "reader"
+            : "page";
+        await triggerSingleFileSaveInTab(tab.id, { mode });
         return;
       }
       if (info.menuItemId === SINGLEFILE_PDF_MENU_ID || info.menuItemId === SINGLEFILE_IMAGE_MENU_ID) {
@@ -4522,7 +5060,8 @@
           USERSCRIPTS_ACTIVE_CACHE_KEY,
           WARM_FILTER_STATE_CACHE_KEY,
           NO_AUTOPLAY_ENABLED_KEY,
-          NO_AUTOPLAY_NATIVE_MIGRATED_KEY
+          NO_AUTOPLAY_NATIVE_MIGRATED_KEY,
+          SINGLEFILE_OPTIONS_STORAGE_KEY
         ]).catch(() => ({}))
         : {};
       if (Array.isArray(storage?.[SEARCH_REDIRECTS_STORAGE_KEY]) && compiledSearchRedirects === null) {
@@ -4574,6 +5113,7 @@
       response: response ? response.noAutoplay : null
     })));
     syncGlobalPrivacyControl(startupFetch.then(({ response }) => (response ? response.globalPrivacyControl : null)));
+    syncSingleFileHooksScript(false, startupFetch.then(({ storage }) => storage));
     syncVideoSnifferScripts(false, startupFetch.then(({ response }) => ({
       fromStartup: true,
       response: response ? response.videoSniffer : null

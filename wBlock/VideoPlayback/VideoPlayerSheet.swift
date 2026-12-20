@@ -20,16 +20,22 @@ import UIKit
 #endif
 
 struct VideoPlayerSheet: View {
-    let item: VideoDownloadItem
-    let fileURL: URL
+    let media: VideoPlaybackMedia
 
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
-    @State private var playbackRate: Float = 1.0
+    @State private var playbackRate: Float
     @State private var loadError: String?
     @State private var statusCancellable: AnyCancellable?
+    @State private var subtitleCues: [WebVTTCue] = []
+    @State private var showSubtitles = true
+    @State private var activeSubtitleText: String?
+    @State private var timeObserverToken: Any?
 
-    private static let availableRates: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    init(media: VideoPlaybackMedia) {
+        self.media = media
+        _playbackRate = State(initialValue: media.initialPlaybackRate)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,7 +45,21 @@ struct VideoPlayerSheet: View {
                 if let loadError {
                     errorPlaceholder(message: loadError)
                 } else if let player {
-                    NativeVideoPlayerView(player: player)
+                    ZStack(alignment: .bottom) {
+                        NativeVideoPlayerView(player: player)
+                        if showSubtitles, let caption = activeSubtitleText, !caption.isEmpty {
+                            Text(caption)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .padding(.horizontal, 24)
+                                .padding(.bottom, 56)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 } else {
                     ZStack {
                         Color.black
@@ -63,8 +83,8 @@ struct VideoPlayerSheet: View {
 
     private func startPlayback() {
         loadError = nil
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            loadError = String(localized: "The downloaded video file could not be found.")
+        if media.isLocalFile && !FileManager.default.fileExists(atPath: media.videoURL.path) {
+            loadError = String(localized: "The video file could not be found.")
             return
         }
 
@@ -73,7 +93,7 @@ struct VideoPlayerSheet: View {
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
 
-        let playerItem = AVPlayerItem(url: fileURL)
+        let playerItem = AVPlayerItem(url: media.videoURL)
         statusCancellable = playerItem.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { status in
@@ -87,6 +107,17 @@ struct VideoPlayerSheet: View {
         if #available(iOS 16.0, macOS 13.0, *) {
             avPlayer.defaultRate = playbackRate
         }
+        if let subURL = media.subtitleURL, FileManager.default.fileExists(atPath: subURL.path) {
+            let parsedCues = WebVTTSubtitleParser.parse(fileURL: subURL)
+            subtitleCues = parsedCues
+            if !parsedCues.isEmpty {
+                let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+                timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+                    let sec = CMTimeGetSeconds(time)
+                    activeSubtitleText = WebVTTSubtitleParser.activeCueText(in: parsedCues, at: sec)
+                }
+            }
+        }
         player = avPlayer
         avPlayer.play()
     }
@@ -94,6 +125,12 @@ struct VideoPlayerSheet: View {
     private func stopPlayback() {
         statusCancellable?.cancel()
         statusCancellable = nil
+        if let token = timeObserverToken, let activePlayer = player {
+            activePlayer.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        activeSubtitleText = nil
+        subtitleCues = []
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -128,14 +165,14 @@ struct VideoPlayerSheet: View {
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 420)
                 #if os(macOS)
-                if FileManager.default.fileExists(atPath: fileURL.path) {
+                if media.isLocalFile && FileManager.default.fileExists(atPath: media.videoURL.path) {
                     HStack(spacing: 12) {
                         Button("Open in Default App") {
-                            NSWorkspace.shared.open(fileURL)
+                            NSWorkspace.shared.open(media.videoURL)
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                            NSWorkspace.shared.activateFileViewerSelecting([media.videoURL])
                         }
                         .buttonStyle(.bordered)
                     }
@@ -150,24 +187,38 @@ struct VideoPlayerSheet: View {
     private var headerBar: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
+                Text(media.title)
                     .font(.headline)
                     .lineLimit(1)
-                if let host = item.sourceHost, !host.isEmpty {
-                    Text(host)
+                if let subtitle = media.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
             Spacer()
+            if !subtitleCues.isEmpty {
+                Button {
+                    showSubtitles.toggle()
+                } label: {
+                    Image(systemName: showSubtitles ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.subheadline)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.groupFill, in: Capsule())
+                        .foregroundStyle(showSubtitles ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Subtitles")
+            }
             Menu {
-                ForEach(Self.availableRates, id: \.self) { rate in
+                ForEach(VideoPlaybackRatePolicy.availableRates, id: \.self) { rate in
                     Button {
                         applyPlaybackRate(rate)
                     } label: {
                         HStack {
-                            Text(formattedRate(rate))
+                            Text(VideoPlaybackRatePolicy.formatted(rate))
                             if abs(playbackRate - rate) < 0.01 {
                                 Image(systemName: "checkmark")
                             }
@@ -175,7 +226,7 @@ struct VideoPlayerSheet: View {
                     }
                 }
             } label: {
-                Text(formattedRate(playbackRate))
+                Text(VideoPlaybackRatePolicy.formatted(playbackRate))
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -185,14 +236,16 @@ struct VideoPlayerSheet: View {
             .accessibilityLabel("Playback Speed")
 
             #if os(macOS)
-            Button {
-                NSWorkspace.shared.open(fileURL)
-            } label: {
-                Image(systemName: "arrow.up.forward.app")
+            if media.isLocalFile {
+                Button {
+                    NSWorkspace.shared.open(media.videoURL)
+                } label: {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .buttonStyle(.plain)
+                .help("Open in Default App")
+                .accessibilityLabel("Open in Default App")
             }
-            .buttonStyle(.plain)
-            .help("Open in Default App")
-            .accessibilityLabel("Open in Default App")
             #endif
 
             SheetDoneButton {
@@ -201,13 +254,6 @@ struct VideoPlayerSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-    }
-
-    private func formattedRate(_ rate: Float) -> String {
-        if rate == floor(rate) {
-            return "\(Int(rate))×"
-        }
-        return String(format: "%.2g×", rate)
     }
 }
 

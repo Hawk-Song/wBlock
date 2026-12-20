@@ -659,6 +659,12 @@ async function enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFol
     const downloadUrl = (selectedQuality && selectedQuality.downloadUrl) || video.downloadUrl;
     const audioUrl = selectedQuality ? (selectedQuality.audioUrl || '') : (video.audioUrl || '');
     const qualityLabel = (selectedQuality && selectedQuality.label) || video.format || '';
+    const formatUpper = String((selectedQuality && selectedQuality.format) || video.format || '').toUpperCase();
+    const streamKind = formatUpper === 'HLS' ? 'hls' : (formatUpper === 'DASH' ? 'dash' : undefined);
+    let pageAuth = null;
+    if (hasTabId(tab)) {
+        pageAuth = await browser.tabs.sendMessage(tab.id, { type: 'wblock:sniffer:getPageAuth' }, { frameId: 0 }).catch(() => null);
+    }
     const nativePayload = {
         action: 'enqueueVideoDownload',
         title: video.title || 'Video',
@@ -668,9 +674,16 @@ async function enqueueVideoDownloadFromPopup(video, selectedQuality, selectedFol
         referer: video.referer || (tab && tab.url) || '',
         qualityLabel,
     };
+    if (streamKind) nativePayload.streamKind = streamKind;
     if (audioUrl) nativePayload.audioUrl = audioUrl;
     if (video.poster) nativePayload.poster = video.poster;
     if (selectedFolderId) nativePayload.folderId = selectedFolderId;
+    if (pageAuth && typeof pageAuth.cookie === 'string' && pageAuth.cookie) {
+        nativePayload.cookie = pageAuth.cookie;
+    }
+    if (pageAuth && typeof pageAuth.userAgent === 'string' && pageAuth.userAgent) {
+        nativePayload.userAgent = pageAuth.userAgent;
+    }
 
     const response = await sendNativeMessage(nativePayload).catch(() => null);
     updateAppSchemeFromPayload(response);
@@ -1262,9 +1275,10 @@ function renderSniffedVideos(videos) {
 
         const thumb = document.createElement('div');
         thumb.className = 'video-thumb';
-        if (video.poster) {
+        const previewPoster = video.poster || video.posterDataUrl || '';
+        if (previewPoster) {
             const img = document.createElement('img');
-            img.src = video.poster;
+            img.src = previewPoster;
             img.alt = '';
             img.loading = 'lazy';
             thumb.appendChild(img);
@@ -1338,6 +1352,17 @@ function renderSniffedVideos(videos) {
             });
             controls.appendChild(fSelect);
         }
+
+        const pipBtn = document.createElement('button');
+        pipBtn.type = 'button';
+        pipBtn.className = 'video-action-btn video-pip-btn';
+        pipBtn.textContent = t('popup_video_pip', undefined, 'PiP');
+        pipBtn.setAttribute('aria-label', t('popup_video_pip_aria', undefined, 'Picture in Picture'));
+        pipBtn.addEventListener('click', () => {
+            if (!hasTabId(tab)) return;
+            browser.runtime.sendMessage({ action: 'wblock:sniffer:togglePiP', tabId: tab.id }).catch(() => {});
+        });
+        controls.appendChild(pipBtn);
 
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
@@ -1449,8 +1474,11 @@ async function loadSingleFileOptions(isMac = false) {
         removeScripts: true,
         blockExternalRequests: true,
         removeHiddenElements: true,
+        removeUnusedStyles: true,
         loadDeferredImages: true,
         compressHTML: true,
+        compressContent: false,
+        captureHooksEnabled: true,
         removeFrames: false,
     };
     try {
@@ -1481,8 +1509,11 @@ function syncSingleFileOptionInputs() {
         ['sf-opt-browser-dl', 'downloadInBrowser'],
         ['sf-opt-remove-scripts', 'removeScripts'],
         ['sf-opt-remove-hidden', 'removeHiddenElements'],
+        ['sf-opt-remove-unused', 'removeUnusedStyles'],
         ['sf-opt-load-lazy', 'loadDeferredImages'],
         ['sf-opt-compress', 'compressHTML'],
+        ['sf-opt-singlefilez', 'compressContent'],
+        ['sf-opt-capture-hooks', 'captureHooksEnabled'],
         ['sf-opt-remove-frames', 'removeFrames'],
     ];
     for (const [id, key] of pairs) {
@@ -1494,11 +1525,13 @@ function syncSingleFileOptionInputs() {
 function updateSingleFileControls({ supported = true } = {}) {
     syncSingleFileOptionInputs();
     const savePageBtn = document.getElementById('singlefile-save-page');
+    const saveReaderBtn = document.getElementById('singlefile-save-reader');
     const saveSelectionBtn = document.getElementById('singlefile-save-selection');
     const savePdfBtn = document.getElementById('singlefile-save-pdf');
     const saveImageBtn = document.getElementById('singlefile-save-image');
     const disabled = !supported || singleFileSaving;
     if (savePageBtn) savePageBtn.disabled = disabled;
+    if (saveReaderBtn) saveReaderBtn.disabled = disabled;
     if (saveSelectionBtn) saveSelectionBtn.disabled = disabled;
     if (savePdfBtn) savePdfBtn.disabled = disabled;
     if (saveImageBtn) saveImageBtn.disabled = disabled;
@@ -1507,6 +1540,7 @@ function updateSingleFileControls({ supported = true } = {}) {
 async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
     if (!hasTabId(tab) || singleFileSaving) return;
     const normalizedExport = exportFormat === 'pdf' || exportFormat === 'image' ? exportFormat : 'html';
+    const normalizedMode = mode === 'selection' ? 'selection' : mode === 'reader' ? 'reader' : 'page';
     const isNativeExport = normalizedExport === 'pdf' || normalizedExport === 'image';
     singleFileSaving = true;
     updateSingleFileControls({ supported: true });
@@ -1516,15 +1550,17 @@ async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
             ? t('popup_singlefile_preparing_pdf', undefined, 'Preparing PDF…')
             : normalizedExport === 'image'
                 ? t('popup_singlefile_preparing_image', undefined, 'Preparing image…')
-                : mode === 'selection'
-                    ? t('popup_singlefile_saving_selection', undefined, 'Saving selection…')
-                    : t('popup_singlefile_saving', undefined, 'Saving page…'),
+                : normalizedMode === 'reader'
+                    ? t('popup_singlefile_saving_reader', undefined, 'Extracting article…')
+                    : normalizedMode === 'selection'
+                        ? t('popup_singlefile_saving_selection', undefined, 'Saving selection…')
+                        : t('popup_singlefile_saving', undefined, 'Saving page…'),
         'working'
     );
     try {
         const options = {
             ...currentSingleFileOptions,
-            mode: mode === 'selection' ? 'selection' : 'page',
+            mode: normalizedMode,
             exportFormat: normalizedExport,
             saveToApp: isNativeExport ? true : currentSingleFileOptions.saveToApp,
             downloadInBrowser: isNativeExport ? false : currentSingleFileOptions.downloadInBrowser,
@@ -1563,6 +1599,11 @@ async function runSingleFileSaveFromPopup(mode, exportFormat = 'html') {
         } else if (response && response.code === 'NO_SELECTION') {
             setSingleFileStatus(
                 t('popup_singlefile_no_selection', undefined, 'Select some content on the page first.'),
+                'error'
+            );
+        } else if (response && response.code === 'NOT_READABLE') {
+            setSingleFileStatus(
+                t('popup_singlefile_not_readable', undefined, 'No readable article found on this page.'),
                 'error'
             );
         } else {
@@ -2718,6 +2759,15 @@ function setupListeners() {
         });
     }
 
+    const singleFileSaveReaderBtn = document.getElementById('singlefile-save-reader');
+    if (singleFileSaveReaderBtn) {
+        singleFileSaveReaderBtn.addEventListener('click', () => {
+            runSingleFileSaveFromPopup('reader', 'html').catch((error) => {
+                console.error('[wBlock] Save Reader Article failed:', error);
+            });
+        });
+    }
+
     const singleFileSaveSelectionBtn = document.getElementById('singlefile-save-selection');
     if (singleFileSaveSelectionBtn) {
         singleFileSaveSelectionBtn.addEventListener('click', () => {
@@ -2757,8 +2807,11 @@ function setupListeners() {
         ['sf-opt-browser-dl', 'downloadInBrowser'],
         ['sf-opt-remove-scripts', 'removeScripts'],
         ['sf-opt-remove-hidden', 'removeHiddenElements'],
+        ['sf-opt-remove-unused', 'removeUnusedStyles'],
         ['sf-opt-load-lazy', 'loadDeferredImages'],
         ['sf-opt-compress', 'compressHTML'],
+        ['sf-opt-singlefilez', 'compressContent'],
+        ['sf-opt-capture-hooks', 'captureHooksEnabled'],
         ['sf-opt-remove-frames', 'removeFrames'],
     ];
     for (const [elId, optionKey] of singleFileOptionBindings) {
@@ -2775,7 +2828,11 @@ function setupListeners() {
                 const dlInput = document.getElementById('sf-opt-browser-dl');
                 if (dlInput) dlInput.checked = true;
             }
-            persistSingleFileOptions();
+            persistSingleFileOptions().then(() => {
+                if (optionKey === 'captureHooksEnabled') {
+                    browser.runtime.sendMessage({ action: 'wblock:singlefile:syncHooks' }).catch(() => {});
+                }
+            });
         });
     }
 

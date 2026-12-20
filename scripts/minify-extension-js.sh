@@ -33,10 +33,11 @@ RES_DIR="${ROOT_DIR}/wBlock Scripts (iOS)/Resources"
 
 FAIL=0
 
-# minify_one <source file> <artifact name>
+# minify_one <source file> <artifact name> [extra esbuild args...]
 minify_one() {
   local src="$1"
   local name="$2"
+  shift 2
   local out="${RES_DIR}/${name}.js"
   local rel_src="${src#"${ROOT_DIR}/"}"
 
@@ -50,6 +51,7 @@ minify_one() {
   local tmp
   tmp="$(mktemp)"
   npx --yes "esbuild@${ESBUILD_VERSION}" "${src}" \
+    "$@" \
     --minify \
     --target="${ESBUILD_TARGET}" \
     --line-limit=500 \
@@ -80,7 +82,7 @@ minify_one() {
   local src_bytes out_bytes
   src_bytes="$(wc -c < "${src}")"
   out_bytes="$(wc -c < "${out}")"
-  if (( out_bytes >= src_bytes )); then
+  if [[ "$*" != *"--bundle"* ]] && (( out_bytes >= src_bytes )); then
     error "Artifact is not smaller than source for ${name}.js (${out_bytes} >= ${src_bytes})"
     FAIL=1
   else
@@ -118,8 +120,8 @@ minify_one "${SRC_DIR}/no-autoplay-gate.js" "no-autoplay-gate"
 minify_one "${SRC_DIR}/page-archiver.js" "page-archiver"
 minify_one "${SRC_DIR}/redirect-guard.js" "redirect-guard"
 minify_one "${SRC_DIR}/userscript-injector.js" "userscript-injector"
-minify_one "${SRC_DIR}/video-sniffer.js" "video-sniffer"
-minify_one "${SRC_DIR}/video-sniffer-page.js" "video-sniffer-page"
+minify_one "${SRC_DIR}/video-sniffer/video-sniffer.js" "video-sniffer"
+minify_one "${SRC_DIR}/video-sniffer/video-sniffer-page.js" "video-sniffer-page" --bundle --format=iife
 minify_one "${SRC_DIR}/zapper-content.js" "zapper-content"
 minify_one "${SRC_DIR}/zapper-picker.js" "zapper-picker"
 minify_one "${ENGINE_JS_DIR}/procedural.js" "procedural"

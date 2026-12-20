@@ -317,6 +317,31 @@ public enum SavedPageStorage {
     private static let staleUploadTTL: TimeInterval = 3600
     private static let lock = NSLock()
     private static let containerOverride = SavedPageContainerOverrideBox()
+    private static let lockFileName = ".saved_pages.lock"
+
+    /// Acquires both an in-process mutex and a cross-process POSIX advisory file lock
+    /// so the Safari Web Extension and main app never lose updates on `saved_pages.json`.
+    private static func withCrossProcessLock<T>(containerURL: URL?, _ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var fd: Int32 = -1
+        if let baseDir = baseDirectory(containerURL: containerURL) {
+            try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+            let lockPath = baseDir.appendingPathComponent(lockFileName).path
+            fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+            if fd >= 0 {
+                flock(fd, LOCK_EX)
+            }
+        }
+        defer {
+            if fd >= 0 {
+                flock(fd, LOCK_UN)
+                close(fd)
+            }
+        }
+        return try body()
+    }
 
     public static func setContainerURLOverride(_ url: URL?) {
         containerOverride.set(url)
@@ -397,10 +422,14 @@ public enum SavedPageStorage {
         }
     }
 
-    /// Parses SingleFile metadata comments (`url: ...`, `saved date: ...`) and `<title>`
-    /// from an HTML archive when importing external `.html` files.
+    /// Parses SingleFile / SingleFileZ metadata (`manifest.json`, `url: ...`,
+    /// `saved date: ...`) and `<title>` from an HTML archive when importing files.
     public static func extractMetadata(fromHTMLData data: Data) -> (title: String?, sourceURL: String?, savedAt: Date?) {
-        let prefixData = data.prefix(64 * 1024)
+        if let sfzMeta = SingleFileZArchiveExtractor.extractMetadata(from: data) {
+            return sfzMeta
+        }
+
+        let prefixData = data.prefix(256 * 1024)
         let snippet = String(decoding: prefixData, as: UTF8.self)
 
         var extractedURL: String?
@@ -450,9 +479,9 @@ public enum SavedPageStorage {
     }
 
     public static func loadIndex(containerURL: URL? = nil) -> [SavedPageItem] {
-        lock.lock()
-        defer { lock.unlock() }
-        return loadIndexLocked(containerURL: containerURL)
+        withCrossProcessLock(containerURL: containerURL) {
+            loadIndexLocked(containerURL: containerURL)
+        }
     }
 
     private static func loadIndexLocked(containerURL: URL?) -> [SavedPageItem] {
@@ -512,37 +541,36 @@ public enum SavedPageStorage {
             throw SavedPageStorageError.unavailableContainer
         }
 
-        lock.lock()
-        defer { lock.unlock() }
+        try withCrossProcessLock(containerURL: containerURL) {
+            cleanupStaleUploadsLocked(in: uploadsDir)
+            let sessionDir = uploadsDir.appendingPathComponent(uploadID, isDirectory: true)
+            try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
 
-        cleanupStaleUploadsLocked(in: uploadsDir)
-        let sessionDir = uploadsDir.appendingPathComponent(uploadID, isDirectory: true)
-        try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
-
-        let cleanTitle = sanitizeTitle(title, fallbackURL: sourceURL)
-        let cleanFile = sanitizeFileName(fileName, fallbackTitle: cleanTitle)
-        let cleanHost = sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sanitizedViewportWidth: Int? = viewportWidth.flatMap { width in
-            width >= 240 && width <= 4096 ? width : nil
+            let cleanTitle = sanitizeTitle(title, fallbackURL: sourceURL)
+            let cleanFile = sanitizeFileName(fileName, fallbackTitle: cleanTitle)
+            let cleanHost = sourceHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sanitizedViewportWidth: Int? = viewportWidth.flatMap { width in
+                width >= 240 && width <= 4096 ? width : nil
+            }
+            let manifest = SavedPageUploadManifest(
+                uploadID: uploadID,
+                title: cleanTitle,
+                sourceURL: sourceURL,
+                sourceHost: (cleanHost?.isEmpty == false) ? cleanHost : URL(string: sourceURL)?.host,
+                fileName: cleanFile,
+                totalChunks: totalChunks,
+                expectedTotalBytes: expectedTotalBytes,
+                resourceCount: max(0, resourceCount),
+                selectionOnly: selectionOnly,
+                viewportWidth: sanitizedViewportWidth,
+                savedAt: savedAt,
+                createdAt: Date()
+            )
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let data = try encoder.encode(manifest)
+            try data.write(to: sessionDir.appendingPathComponent("manifest.json"), options: .atomic)
         }
-        let manifest = SavedPageUploadManifest(
-            uploadID: uploadID,
-            title: cleanTitle,
-            sourceURL: sourceURL,
-            sourceHost: (cleanHost?.isEmpty == false) ? cleanHost : URL(string: sourceURL)?.host,
-            fileName: cleanFile,
-            totalChunks: totalChunks,
-            expectedTotalBytes: expectedTotalBytes,
-            resourceCount: max(0, resourceCount),
-            selectionOnly: selectionOnly,
-            viewportWidth: sanitizedViewportWidth,
-            savedAt: savedAt,
-            createdAt: Date()
-        )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(manifest)
-        try data.write(to: sessionDir.appendingPathComponent("manifest.json"), options: .atomic)
     }
 
     public static func appendChunk(
@@ -564,24 +592,23 @@ public enum SavedPageStorage {
             throw SavedPageStorageError.invalidChunk
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-
-        let sessionDir = uploadsDir.appendingPathComponent(uploadID, isDirectory: true)
-        let manifestURL = sessionDir.appendingPathComponent("manifest.json")
-        guard let manifestData = try? Data(contentsOf: manifestURL) else {
-            throw SavedPageStorageError.uploadNotFound
+        try withCrossProcessLock(containerURL: containerURL) {
+            let sessionDir = uploadsDir.appendingPathComponent(uploadID, isDirectory: true)
+            let manifestURL = sessionDir.appendingPathComponent("manifest.json")
+            guard let manifestData = try? Data(contentsOf: manifestURL) else {
+                throw SavedPageStorageError.uploadNotFound
+            }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            guard let manifest = try? decoder.decode(SavedPageUploadManifest.self, from: manifestData) else {
+                throw SavedPageStorageError.uploadNotFound
+            }
+            guard chunkIndex < manifest.totalChunks else {
+                throw SavedPageStorageError.invalidChunk
+            }
+            let chunkURL = sessionDir.appendingPathComponent(String(format: "chunk_%05d.bin", chunkIndex))
+            try chunkBytes.write(to: chunkURL, options: .atomic)
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let manifest = try? decoder.decode(SavedPageUploadManifest.self, from: manifestData) else {
-            throw SavedPageStorageError.uploadNotFound
-        }
-        guard chunkIndex < manifest.totalChunks else {
-            throw SavedPageStorageError.invalidChunk
-        }
-        let chunkURL = sessionDir.appendingPathComponent(String(format: "chunk_%05d.bin", chunkIndex))
-        try chunkBytes.write(to: chunkURL, options: .atomic)
     }
 
     private static func assembleUploadLocked(
@@ -635,11 +662,9 @@ public enum SavedPageStorage {
             throw SavedPageStorageError.unavailableContainer
         }
 
-        lock.lock()
-        let assembled = try {
-            defer { lock.unlock() }
-            return try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
-        }()
+        let assembled = try withCrossProcessLock(containerURL: containerURL) {
+            try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
+        }
 
         let pageID = UUID()
         let relativeName = "\(pageID.uuidString).html"
@@ -683,42 +708,41 @@ public enum SavedPageStorage {
             throw SavedPageStorageError.unavailableContainer
         }
 
-        lock.lock()
-        defer { lock.unlock() }
+        return try withCrossProcessLock(containerURL: containerURL) {
+            let (manifest, combined) = try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
 
-        let (manifest, combined) = try assembleUploadLocked(uploadID: uploadID, uploadsDir: uploadsDir)
+            try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
+            let pageID = UUID()
+            let relativeName = "\(pageID.uuidString).html"
+            let destURL = archivesDir.appendingPathComponent(relativeName)
+            try combined.write(to: destURL, options: .atomic)
 
-        try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
-        let pageID = UUID()
-        let relativeName = "\(pageID.uuidString).html"
-        let destURL = archivesDir.appendingPathComponent(relativeName)
-        try combined.write(to: destURL, options: .atomic)
-
-        let item = SavedPageItem(
-            id: pageID,
-            title: manifest.title,
-            sourceURL: manifest.sourceURL,
-            sourceHost: manifest.sourceHost,
-            fileName: manifest.fileName,
-            relativeFilePath: relativeName,
-            fileSizeBytes: Int64(combined.count),
-            resourceCount: manifest.resourceCount,
-            selectionOnly: manifest.selectionOnly,
-            viewportWidth: manifest.viewportWidth,
-            createdAt: manifest.savedAt
-        )
-        var items = loadIndexLocked(containerURL: containerURL)
-        items.insert(item, at: 0)
-        try saveIndexLocked(items, containerURL: containerURL)
-        return item
+            let item = SavedPageItem(
+                id: pageID,
+                title: manifest.title,
+                sourceURL: manifest.sourceURL,
+                sourceHost: manifest.sourceHost,
+                fileName: manifest.fileName,
+                relativeFilePath: relativeName,
+                fileSizeBytes: Int64(combined.count),
+                resourceCount: manifest.resourceCount,
+                selectionOnly: manifest.selectionOnly,
+                viewportWidth: manifest.viewportWidth,
+                createdAt: manifest.savedAt
+            )
+            var items = loadIndexLocked(containerURL: containerURL)
+            items.insert(item, at: 0)
+            try saveIndexLocked(items, containerURL: containerURL)
+            return item
+        }
     }
 
     public static func cancelUpload(uploadID: String, containerURL: URL? = nil) {
         guard isValidUploadID(uploadID),
               let uploadsDir = uploadsDirectory(containerURL: containerURL) else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: uploadsDir.appendingPathComponent(uploadID, isDirectory: true))
+        withCrossProcessLock(containerURL: containerURL) {
+            try? FileManager.default.removeItem(at: uploadsDir.appendingPathComponent(uploadID, isDirectory: true))
+        }
     }
 
     public static func saveArchiveData(
@@ -761,80 +785,79 @@ public enum SavedPageStorage {
             width >= 240 && width <= 4096 ? width : nil
         }
 
-        lock.lock()
-        defer { lock.unlock() }
+        return try withCrossProcessLock(containerURL: containerURL) {
+            try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
+            let pageID = id
+            let relativeName = "\(pageID.uuidString).html"
+            let destURL = archivesDir.appendingPathComponent(relativeName)
+            try data.write(to: destURL, options: .atomic)
 
-        try FileManager.default.createDirectory(at: archivesDir, withIntermediateDirectories: true)
-        let pageID = id
-        let relativeName = "\(pageID.uuidString).html"
-        let destURL = archivesDir.appendingPathComponent(relativeName)
-        try data.write(to: destURL, options: .atomic)
-
-        let item = SavedPageItem(
-            id: pageID,
-            title: resolvedTitle,
-            sourceURL: resolvedURL,
-            sourceHost: resolvedHost,
-            fileName: resolvedFile,
-            relativeFilePath: relativeName,
-            fileSizeBytes: Int64(data.count),
-            resourceCount: max(0, resourceCount),
-            selectionOnly: selectionOnly,
-            viewportWidth: sanitizedViewportWidth,
-            createdAt: resolvedDate
-        )
-        var items = loadIndexLocked(containerURL: containerURL)
-        items.removeAll { $0.id == pageID }
-        items.insert(item, at: 0)
-        try saveIndexLocked(items, containerURL: containerURL)
-        return item
+            let item = SavedPageItem(
+                id: pageID,
+                title: resolvedTitle,
+                sourceURL: resolvedURL,
+                sourceHost: resolvedHost,
+                fileName: resolvedFile,
+                relativeFilePath: relativeName,
+                fileSizeBytes: Int64(data.count),
+                resourceCount: max(0, resourceCount),
+                selectionOnly: selectionOnly,
+                viewportWidth: sanitizedViewportWidth,
+                createdAt: resolvedDate
+            )
+            var items = loadIndexLocked(containerURL: containerURL)
+            items.removeAll { $0.id == pageID }
+            items.insert(item, at: 0)
+            try saveIndexLocked(items, containerURL: containerURL)
+            return item
+        }
     }
 
     @discardableResult
     public static func rename(id: UUID, newTitle: String, containerURL: URL? = nil) -> [SavedPageItem] {
-        lock.lock()
-        defer { lock.unlock() }
-        var items = loadIndexLocked(containerURL: containerURL)
-        if let idx = items.firstIndex(where: { $0.id == id }) {
-            let cleanTitle = sanitizeTitle(newTitle, fallbackURL: items[idx].sourceURL)
-            items[idx].title = cleanTitle
-            items[idx].fileName = sanitizeFileName(cleanTitle, fallbackTitle: cleanTitle)
-            try? saveIndexLocked(items, containerURL: containerURL)
+        withCrossProcessLock(containerURL: containerURL) {
+            var items = loadIndexLocked(containerURL: containerURL)
+            if let idx = items.firstIndex(where: { $0.id == id }) {
+                let cleanTitle = sanitizeTitle(newTitle, fallbackURL: items[idx].sourceURL)
+                items[idx].title = cleanTitle
+                items[idx].fileName = sanitizeFileName(cleanTitle, fallbackTitle: cleanTitle)
+                try? saveIndexLocked(items, containerURL: containerURL)
+            }
+            return items
         }
-        return items
     }
 
     @discardableResult
     public static func delete(id: UUID, containerURL: URL? = nil) -> [SavedPageItem] {
-        lock.lock()
-        defer { lock.unlock() }
-        var items = loadIndexLocked(containerURL: containerURL)
-        if let idx = items.firstIndex(where: { $0.id == id }) {
-            let removed = items.remove(at: idx)
-            if let dir = archivesDirectory(containerURL: containerURL) {
-                let safeName = URL(fileURLWithPath: removed.relativeFilePath).lastPathComponent
-                if !safeName.isEmpty && safeName == removed.relativeFilePath {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(safeName))
+        withCrossProcessLock(containerURL: containerURL) {
+            var items = loadIndexLocked(containerURL: containerURL)
+            if let idx = items.firstIndex(where: { $0.id == id }) {
+                let removed = items.remove(at: idx)
+                if let dir = archivesDirectory(containerURL: containerURL) {
+                    let safeName = URL(fileURLWithPath: removed.relativeFilePath).lastPathComponent
+                    if !safeName.isEmpty && safeName == removed.relativeFilePath {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent(safeName))
+                    }
                 }
+                try? saveIndexLocked(items, containerURL: containerURL)
             }
-            try? saveIndexLocked(items, containerURL: containerURL)
+            return items
         }
-        return items
     }
 
     public static func deleteAll(containerURL: URL? = nil) {
-        lock.lock()
-        defer { lock.unlock() }
-        let items = loadIndexLocked(containerURL: containerURL)
-        if let dir = archivesDirectory(containerURL: containerURL) {
-            for item in items {
-                let safeName = URL(fileURLWithPath: item.relativeFilePath).lastPathComponent
-                if !safeName.isEmpty && safeName == item.relativeFilePath {
-                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(safeName))
+        withCrossProcessLock(containerURL: containerURL) {
+            let items = loadIndexLocked(containerURL: containerURL)
+            if let dir = archivesDirectory(containerURL: containerURL) {
+                for item in items {
+                    let safeName = URL(fileURLWithPath: item.relativeFilePath).lastPathComponent
+                    if !safeName.isEmpty && safeName == item.relativeFilePath {
+                        try? FileManager.default.removeItem(at: dir.appendingPathComponent(safeName))
+                    }
                 }
             }
+            try? saveIndexLocked([], containerURL: containerURL)
         }
-        try? saveIndexLocked([], containerURL: containerURL)
     }
 
     private static func cleanupStaleUploadsLocked(in uploadsDir: URL) {

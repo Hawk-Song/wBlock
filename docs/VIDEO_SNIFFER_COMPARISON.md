@@ -96,6 +96,9 @@ wBlock 当前的视频嗅探与下载功能**并非完全照搬 `shenruisi/Stay`
 
 ## 5. 针对 wBlock 的推荐演进路线
 
+> [!NOTE]
+> 本节为初版路线。结合性能瓶颈复核后的修订方案（优先级调整、后台下载/MSE 方案修正、验收指标）见 [VIDEO_SNIFFER_EVOLUTION_PLAN.md](./VIDEO_SNIFFER_EVOLUTION_PLAN.md)。
+
 结合 wBlock 当前同时覆盖 **iOS（含自签版）** 与 **macOS（Apple Silicon `arm64` Ad-Hoc / 自签版）** 的定位，推荐按投入产出比实施**分层混合架构**：
 
 ### 阶段一：全平台轻量增强（零重依赖，iOS + macOS 同步受益）

@@ -1,7 +1,10 @@
-// Automated tests for SingleFile page archiver, background resource/archive bridge, and popup UI.
+// Automated tests for SingleFile page archiver (powered by single-file-core,
+// SingleFileZ, Readability, document_start hooks), background fetch/frame-tree/native
+// anti-hotlink bridge, and popup UI.
 // Run: node scripts/test_page_archiver.mjs
 
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
 import {
@@ -13,8 +16,10 @@ import {
   readRepo,
   resDir,
   settle,
+  sleep,
 } from "./helpers/extension-harness.mjs";
 
+const require = createRequire(import.meta.url);
 const suite = createSuite("SingleFile Page Archiver checks");
 const { check } = suite;
 
@@ -23,204 +28,214 @@ const ARCHIVER_FILES = [
   ["Resources/page-archiver.js", readFileSync(path.join(resDir, "page-archiver.js"), "utf8")],
 ];
 
-// Minimal DOM implementation capable of running captureDocument end-to-end in Node VM.
-function createMiniDocument({ title = "Test Article", url = "https://example.com/blog/post", doctypeName = "html" } = {}) {
-  const VOID_TAGS = new Set(["AREA", "BASE", "BR", "COL", "EMBED", "HR", "IMG", "INPUT", "LINK", "META", "PARAM", "SOURCE", "TRACK", "WBR"]);
-  const escapeAttr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-  const escapeText = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const SINGLEFILE_DIR = path.join(resDir, "singlefile");
+const ZIP_MIN_SCRIPT = readFileSync(path.join(SINGLEFILE_DIR, "single-file-zip.min.js"), "utf8");
+const READABILITY_SOURCE = readFileSync(path.join(SINGLEFILE_DIR, "Readability.js"), "utf8");
 
-  class MiniNode {
-    constructor(nodeType) {
-      this.nodeType = nodeType;
-      this.parentNode = null;
-      this.childNodes = [];
-    }
-    get firstChild() { return this.childNodes[0] || null; }
-    get nextSibling() {
-      if (!this.parentNode) return null;
-      const idx = this.parentNode.childNodes.indexOf(this);
-      return idx >= 0 ? (this.parentNode.childNodes[idx + 1] || null) : null;
-    }
-    appendChild(child) {
-      if (child.parentNode) child.parentNode.removeChild(child);
-      child.parentNode = this;
-      this.childNodes.push(child);
-      return child;
-    }
-    insertBefore(child, ref) {
-      if (!ref) return this.appendChild(child);
-      if (child.parentNode) child.parentNode.removeChild(child);
-      const idx = this.childNodes.indexOf(ref);
-      child.parentNode = this;
-      if (idx === -1) this.childNodes.push(child);
-      else this.childNodes.splice(idx, 0, child);
-      return child;
-    }
-    removeChild(child) {
-      const idx = this.childNodes.indexOf(child);
-      if (idx >= 0) {
-        this.childNodes.splice(idx, 1);
-        child.parentNode = null;
-      }
-      return child;
-    }
-  }
-
-  class MiniText extends MiniNode {
-    constructor(text) {
-      super(3);
-      this.nodeValue = String(text);
-    }
-    serialize(parentTag) {
-      if (parentTag === "STYLE" || parentTag === "SCRIPT") return this.nodeValue;
-      return escapeText(this.nodeValue);
-    }
-  }
-
-  class MiniComment extends MiniNode {
-    constructor(text) {
-      super(8);
-      this.nodeValue = String(text);
-    }
-    serialize() {
-      return `<!--${this.nodeValue}-->`;
-    }
-  }
-
-  class MiniElement extends MiniNode {
-    constructor(tagName, ownerDocument) {
-      super(1);
-      this.tagName = String(tagName).toUpperCase();
-      this.ownerDocument = ownerDocument;
-      this._attrs = new Map();
-      this.hidden = false;
-      this.shadowRoot = null;
-      this.sheet = null;
-      this._computedDisplay = "block";
-    }
-    get id() { return this._attrs.get("id") || ""; }
-    set id(v) { this.setAttribute("id", v); }
-    get className() { return this._attrs.get("class") || ""; }
-    set className(v) { this.setAttribute("class", v); }
-    get attributes() {
-      return Array.from(this._attrs.entries()).map(([name, value]) => ({ name, value }));
-    }
-    getAttribute(name) {
-      const key = String(name).toLowerCase();
-      return this._attrs.has(key) ? this._attrs.get(key) : null;
-    }
-    setAttribute(name, value) {
-      this._attrs.set(String(name).toLowerCase(), String(value));
-    }
-    removeAttribute(name) {
-      this._attrs.delete(String(name).toLowerCase());
-    }
-    get textContent() {
-      return this.childNodes.map((c) => (c.nodeType === 3 ? c.nodeValue : c.textContent || "")).join("");
-    }
-    set textContent(v) {
-      this.childNodes = [];
-      if (v !== "" && v !== null && v !== undefined) {
-        this.appendChild(new MiniText(String(v)));
-      }
-    }
-    cloneNode(deep = false) {
-      const copy = new MiniElement(this.tagName, this.ownerDocument);
-      for (const [k, v] of this._attrs.entries()) copy._attrs.set(k, v);
-      if (deep) {
-        for (const c of this.childNodes) {
-          copy.appendChild(c.nodeType === 1 ? c.cloneNode(true) : c.nodeType === 3 ? new MiniText(c.nodeValue) : new MiniComment(c.nodeValue));
-        }
-      }
-      return copy;
-    }
-    get outerHTML() {
-      const lower = this.tagName.toLowerCase();
-      const attrStr = Array.from(this._attrs.entries())
-        .map(([k, v]) => (v === "" ? ` ${k}` : ` ${k}="${escapeAttr(v)}"`))
-        .join("");
-      if (VOID_TAGS.has(this.tagName)) {
-        return `<${lower}${attrStr}>`;
-      }
-      const inner = this.childNodes
-        .map((c) => (c.nodeType === 1 ? c.outerHTML : c.serialize(this.tagName)))
-        .join("");
-      return `<${lower}${attrStr}>${inner}</${lower}>`;
-    }
-  }
-
-  let currentSelection = null;
-  const doc = {
-    title,
-    doctype: doctypeName ? { name: doctypeName, publicId: "", systemId: "" } : null,
-    adoptedStyleSheets: [],
-    createElement(tag) { return new MiniElement(tag, doc); },
-    createTextNode(text) { return new MiniText(text); },
-    createComment(text) { return new MiniComment(text); },
-    createTreeWalker(root) {
-      const all = [];
-      const visit = (n) => {
-        all.push(n);
-        for (const c of n.childNodes || []) visit(c);
-      };
-      visit(root);
-      let idx = 0;
-      return {
-        get currentNode() { return all[idx] || null; },
-        nextNode() {
-          idx += 1;
-          return all[idx] || null;
-        },
-      };
-    },
-    defaultView: {
-      devicePixelRatio: 2,
-      getComputedStyle(el) { return { display: el._computedDisplay || "block" }; },
-      getSelection() { return currentSelection; },
-    },
-    setSelection(sel) { currentSelection = sel; },
-  };
-  doc.documentElement = doc.createElement("html");
-  doc.head = doc.createElement("head");
-  doc.body = doc.createElement("body");
-  doc.documentElement.appendChild(doc.head);
-  doc.documentElement.appendChild(doc.body);
-  return { doc, url };
+// Load real single-file-core once for genuine SingleFileZ compression & helper verification.
+function loadRealSingleFileCore() {
+  globalThis.Document = globalThis.Document || class {};
+  globalThis.document = globalThis.document || Object.assign(new globalThis.Document(), {
+    documentElement: {},
+    createElement: () => ({}),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  globalThis.MutationObserver = globalThis.MutationObserver || class { observe() {} disconnect() {} };
+  globalThis.addEventListener = globalThis.addEventListener || (() => {});
+  globalThis.removeEventListener = globalThis.removeEventListener || (() => {});
+  globalThis.window = globalThis.window || globalThis;
+  globalThis.self = globalThis.self || globalThis;
+  globalThis.location = globalThis.location || { href: "https://example.com/" };
+  globalThis.Node = globalThis.Node || { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 };
+  return require(path.join(SINGLEFILE_DIR, "single-file.js"));
 }
 
-function loadArchiver(source, { href = "https://example.com/blog/post" } = {}) {
+function makeFakeSingleFileCore(realSF, { onOptions = null, htmlOutput = null } = {}) {
+  let initializedFetch = null;
+  let initializedFrameFetch = null;
+  class FakeSingleFile {
+    constructor(options) {
+      this.options = options;
+      this.cancelled = false;
+      if (typeof onOptions === "function") onOptions(options);
+    }
+    cancel() { this.cancelled = true; }
+    async run() {
+      if (this.options.onprogress) {
+        await this.options.onprogress({ type: "resources-initialized", RESOURCES_INITIALIZED: "resources-initialized", detail: { max: 2 } });
+        if (initializedFetch) {
+          await initializedFetch("https://cdn.example.com/photo.png", { referrer: this.options.url, headers: { accept: "image/*" } });
+        }
+        await this.options.onprogress({ type: "resource-loaded", RESOURCE_LOADED: "resource-loaded", detail: {} });
+        await this.options.onprogress({ type: "resource-loaded", RESOURCE_LOADED: "resource-loaded", detail: {} });
+      }
+    }
+    async getPageData() {
+      const title = (this.options.doc && this.options.doc.title) || "Captured Page";
+      const content = htmlOutput || `<!DOCTYPE html><!--\n Page saved with SingleFile\n url: ${this.options.url}\n--><html><head><title>${title}</title></head><body><main>Captured OK (${this.options.selected ? "selection" : "full"})</main></body></html>`;
+      return {
+        doctype: "<!DOCTYPE html>",
+        content,
+        mimeType: "text/html",
+        url: this.options.url,
+        title,
+        filename: `${title}.html`,
+        resources: {},
+      };
+    }
+  }
+  return {
+    SingleFile: undefined,
+    init({ fetch, frameFetch }) {
+      initializedFetch = fetch;
+      initializedFrameFetch = frameFetch;
+      this.SingleFile = FakeSingleFile;
+    },
+    helper: {
+      SELECTED_CONTENT_ATTRIBUTE_NAME: "data-single-file-selected-content",
+      SELECTED_TEXT_ATTRIBUTE_NAME: "data-single-file-selected-text",
+      SINGLE_FILE_UI_ELEMENT_CLASS: "single-file-ui-element",
+      initDoc() {},
+    },
+    processors: {
+      lazy: { process: async () => {}, resetZoomLevel() {} },
+      frameTree: { getAsync: async () => { const f = []; f.sessionId = "sess-1"; return f; }, cleanup() {} },
+      compression: realSF.processors.compression,
+    },
+    getFetch: () => initializedFetch,
+    getFrameFetch: () => initializedFrameFetch,
+  };
+}
+
+function loadArchiver(source, { href = "https://example.com/blog/post", topWindow = null, singlefile = null, readability = null, fetchFn = null } = {}) {
   const messages = [];
+  const runtimeListeners = [];
+  const doc = {
+    title: "Test Article",
+    baseURI: href,
+    documentElement: makeFakeElement("html"),
+    body: makeFakeElement("body"),
+    defaultView: {
+      innerWidth: 390,
+      frames: { length: 0 },
+      getSelection: () => null,
+    },
+    createElement: (t) => makeFakeElement(t),
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    cloneNode() { return this; },
+  };
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, info() {} },
     URL,
     URLSearchParams,
     TextEncoder,
     TextDecoder,
+    Blob,
+    Headers,
+    Uint8Array,
+    ArrayBuffer,
+    Map,
+    Set,
+    Promise,
+    Date,
+    Math,
     btoa: (str) => Buffer.from(str, "binary").toString("base64"),
     atob: (b64) => Buffer.from(b64, "base64").toString("binary"),
     setTimeout,
     clearTimeout,
     location: { href },
-    document: createMiniDocument({ url: href }).doc,
+    document: doc,
+    fetch: fetchFn || (async () => ({ ok: false, status: 404, headers: new Headers(), arrayBuffer: async () => new ArrayBuffer(0) })),
+    singlefile: singlefile || undefined,
+    Readability: readability || undefined,
+    DOMParser: class {
+      parseFromString(html) {
+        const m = /<title>([^<]*)<\/title>/i.exec(html);
+        return {
+          title: m ? m[1] : "",
+          baseURI: href,
+          rawHtml: html,
+          defaultView: doc.defaultView,
+          documentElement: makeFakeElement("html"),
+          querySelectorAll: () => [],
+        };
+      }
+    },
     browser: {
       i18n: { getMessage: () => "" },
       runtime: {
         sendMessage: (m) => { messages.push(m); return Promise.resolve({ ok: true }); },
-        onMessage: { addListener() {}, removeListener() {} },
+        onMessage: { addListener: (fn) => runtimeListeners.push(fn), removeListener() {} },
       },
     },
   };
   sandbox.window = sandbox;
+  sandbox.top = topWindow || sandbox;
   sandbox.globalThis = sandbox;
   vm.runInContext(source, vm.createContext(sandbox));
-  return { api: sandbox.__wblockPageArchiver, messages };
+  return { api: sandbox.__wblockPageArchiver, messages, runtimeListeners, sandbox, doc };
 }
 
 // ---------------------------------------------------------------------------
-// 1. Pure SingleFile archiver helpers & DOM capture (canonical + minified)
+// 0. Vendored single-file-core & Readability integrity + SingleFileZ real ZIP output
+// ---------------------------------------------------------------------------
+const realSF = loadRealSingleFileCore();
+{
+  const zipBlob = await realSF.processors.compression.process({
+    doctype: "<!DOCTYPE html>",
+    content: "<!DOCTYPE html><html><head><title>Real SFZ</title></head><body><p>Hello ZIP!</p></body></html>",
+    mimeType: "text/html",
+    url: "https://example.com/sfz",
+    title: "Real SFZ",
+    filename: "Real SFZ.html",
+    resources: {},
+  }, {
+    url: "https://example.com/sfz",
+    selfExtractingArchive: true,
+    insertMetaCSP: true,
+    zipScript: ZIP_MIN_SCRIPT,
+  });
+  const bytes = Buffer.from(await zipBlob.arrayBuffer());
+  const head = bytes.subarray(0, 512).toString("latin1");
+  check("[single-file-core] produces genuine SingleFileZ self-extracting HTML+ZIP with PK headers & index.html",
+    head.includes("<html data-sfz>")
+      && head.includes("content-security-policy")
+      && bytes.includes(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
+      && bytes.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
+      && bytes.includes("index.html")
+      && bytes.includes("manifest.json"));
+
+  const readabilitySandbox = { console, RegExp, Math, Array, Object, String, Number, Boolean, Date };
+  vm.runInContext(READABILITY_SOURCE, vm.createContext(readabilitySandbox));
+  check("[Readability] vendored Mozilla Readability.js loads cleanly as global constructor",
+    typeof readabilitySandbox.Readability === "function");
+}
+
+// ---------------------------------------------------------------------------
+// 1. page-archiver.js (canonical & minified): core wiring, SingleFileZ, Readability, Selection, Subframe
 // ---------------------------------------------------------------------------
 for (const [label, source] of ARCHIVER_FILES) {
-  const { api } = loadArchiver(source);
+  let capturedSfOpts = null;
+  const fakeSF = makeFakeSingleFileCore(realSF, { onOptions: (o) => { capturedSfOpts = o; } });
+  const fakeReadability = class {
+    constructor(d) { this._doc = d; }
+    parse() {
+      if (this._doc && this._doc._unreadable) return null;
+      return {
+        title: "Clean Reader Article",
+        byline: "Jane Doe",
+        siteName: "Tech Journal",
+        publishedTime: "2026-12-13",
+        content: "<p>Readable body with <img src=\"/hero.png\"></p>",
+        textContent: "Readable body",
+        lang: "en",
+        dir: "ltr",
+      };
+    }
+  };
+  const { api, doc } = loadArchiver(source, { singlefile: fakeSF, readability: fakeReadability });
 
   // 1a. srcset parser handles commas inside CDN URLs
   const parsed = api.parseSrcset(
@@ -232,263 +247,141 @@ for (const [label, source] of ARCHIVER_FILES) {
       && parsed[1].url === "https://cdn.example/w_1200,q_auto/a.jpg"
       && best?.url === "https://cdn.example/w_1200,q_auto/a.jpg");
 
-  // 1b. @font-face optimizer prefers woff2 over legacy eot/ttf/svg
-  const rawFontCss = `@font-face { font-family: "Inter"; src: local("Inter"), url("inter.eot") format("embedded-opentype"), url("inter.woff2") format("woff2"), url("inter.ttf") format("truetype"); }`;
-  const optCss = api.optimizeFontFaces(rawFontCss);
-  check(`[${label}] optimizeFontFaces keeps local() + woff2 and strips redundant legacy formats`,
-    optCss.includes('local("Inter")') && optCss.includes("inter.woff2") && !optCss.includes("inter.eot") && !optCss.includes("inter.ttf"));
-
-  // 1c. HTML compressor keeps DOCTYPE + SingleFile header + <pre> whitespace, removes stray comments
-  const rawHtml = `<!DOCTYPE html>\n<!--\n Page saved with wBlock SingleFile\n url: https://example.com\n-->\n<html><body><!-- stray comment --><pre>  keep   spaces\n  line 2</pre>\n  <div>  hello   world </div>\n</body></html>`;
-  const compact = api.compressHtml(rawHtml);
-  check(`[${label}] compressHtml keeps header comment & <pre> formatting while removing stray comments`,
-    compact.includes("Page saved with wBlock SingleFile")
-      && compact.includes("<pre>  keep   spaces\n  line 2</pre>")
-      && !compact.includes("stray comment"));
-
-  // 1d. Full captureDocument end-to-end (CSS @import, fonts, lazy placeholder img, canvas, form state, password scrubbing, shadow DOM, iframe srcdoc, scripts/hidden removal, offline CSP)
-  const { doc, url } = createMiniDocument({ title: "Security Audit Guide", url: "https://example.com/docs/audit" });
-
-  // Head: external stylesheet, favicon, script preload, CSP meta
-  const linkCss = doc.createElement("link");
-  linkCss.setAttribute("rel", "stylesheet");
-  linkCss.setAttribute("href", "/styles/main.css");
-  doc.head.appendChild(linkCss);
-
-  const linkIcon = doc.createElement("link");
-  linkIcon.setAttribute("rel", "icon");
-  linkIcon.setAttribute("href", "/favicon.png");
-  doc.head.appendChild(linkIcon);
-
-  const oldCsp = doc.createElement("meta");
-  oldCsp.setAttribute("http-equiv", "Content-Security-Policy");
-  oldCsp.setAttribute("content", "default-src *");
-  doc.head.appendChild(oldCsp);
-
-  // CSS-in-JS <style> with CSSOM rules and empty textContent
-  const cssInJs = doc.createElement("style");
-  cssInJs.sheet = { cssRules: [{ cssText: ".hero { background-image: url('/img/bg.png'); }" }] };
-  doc.head.appendChild(cssInJs);
-
-  // document.adoptedStyleSheets
-  doc.adoptedStyleSheets = [{ cssRules: [{ cssText: ".adopted { color: red; }" }] }];
-
-  // Body content
-  const scriptEl = doc.createElement("script");
-  scriptEl.textContent = "alert('xss')";
-  doc.body.appendChild(scriptEl);
-
-  const hiddenAd = doc.createElement("div");
-  hiddenAd.id = "ad-banner";
-  hiddenAd._computedDisplay = "none";
-  hiddenAd.textContent = "Hidden ad";
-  doc.body.appendChild(hiddenAd);
-
-  const overlay = doc.createElement("div");
-  overlay.id = "wblock-singlefile-root";
-  overlay.textContent = "Toast";
-  doc.body.appendChild(overlay);
-
-  const article = doc.createElement("article");
-  article.setAttribute("onclick", "evil()");
-
-  const link = doc.createElement("a");
-  link.setAttribute("href", "/docs/next");
-  link.textContent = "Next";
-  article.appendChild(link);
-
-  const jsLink = doc.createElement("a");
-  jsLink.setAttribute("href", "javascript:alert(1)");
-  jsLink.textContent = "Bad";
-  article.appendChild(jsLink);
-
-  // Lazy image with 1x1 GIF placeholder + data-src
-  const lazyImg = doc.createElement("img");
-  lazyImg.setAttribute("loading", "lazy");
-  lazyImg.setAttribute("src", "data:image/gif;base64,R0lGODlhAQABAAAAACw=");
-  lazyImg.setAttribute("data-src", "https://cdn.example.com/photo.png");
-  lazyImg.setAttribute("srcset", "https://cdn.example.com/photo-1x.png 1x, https://cdn.example.com/photo-2x.png 2x");
-  article.appendChild(lazyImg);
-
-  // Canvas snapshot
-  const canvas = doc.createElement("canvas");
-  canvas.width = 200;
-  canvas.height = 100;
-  canvas.toDataURL = () => "data:image/png;base64,CANVASDATA";
-  article.appendChild(canvas);
-
-  // Form controls including password scrubbing
-  const textInput = doc.createElement("input");
-  textInput.type = "text";
-  textInput.value = "Alice";
-  article.appendChild(textInput);
-
-  const passInput = doc.createElement("input");
-  passInput.type = "password";
-  passInput.setAttribute("value", "pre-filled-secret");
-  passInput.value = "super-secret-password";
-  article.appendChild(passInput);
-
-  const checkInput = doc.createElement("input");
-  checkInput.type = "checkbox";
-  checkInput.checked = true;
-  article.appendChild(checkInput);
-
-  const textarea = doc.createElement("textarea");
-  textarea.value = "Saved note";
-  article.appendChild(textarea);
-
-  // Open Shadow DOM with adopted stylesheet
-  const shadowHost = doc.createElement("custom-card");
-  const shadowChild = doc.createElement("span");
-  shadowChild.textContent = "Inside Shadow";
-  shadowHost.shadowRoot = {
-    adoptedStyleSheets: [{ cssRules: [{ cssText: "span { font-weight: bold; }" }] }],
-    childNodes: [shadowChild],
-  };
-  article.appendChild(shadowHost);
-
-  // Same-origin iframe
-  const child = createMiniDocument({ title: "Embedded", url: "https://example.com/embed" });
-  const p = child.doc.createElement("p");
-  p.textContent = "Embedded Frame Text";
-  child.doc.body.appendChild(p);
-  const iframe = doc.createElement("iframe");
-  iframe.setAttribute("src", "https://example.com/embed");
-  iframe.contentDocument = child.doc;
-  iframe.contentWindow = { location: { href: "https://example.com/embed" } };
-  article.appendChild(iframe);
-
-  doc.body.appendChild(article);
-
-  const fetchedUrls = [];
-  const fakeAssets = {
-    "https://example.com/styles/main.css": {
-      ok: true,
-      mimeType: "text/css",
-      text: `@import url("./theme.css") screen; @font-face { font-family: "Test"; src: url("/fonts/a.eot") format("embedded-opentype"), url("/fonts/a.woff2") format("woff2"); }`,
-    },
-    "https://example.com/styles/theme.css": {
-      ok: true,
-      mimeType: "text/css",
-      text: `@import url("./main.css"); body { color: #111; }`,
-    },
-    "https://example.com/fonts/a.woff2": { ok: true, mimeType: "font/woff2", base64: "V09GRjI=", byteLength: 5 },
-    "https://example.com/favicon.png": { ok: true, mimeType: "image/png", base64: "SUNPTg==", byteLength: 4 },
-    "https://example.com/img/bg.png": { ok: true, mimeType: "image/png", base64: "Qkc=", byteLength: 2 },
-    "https://cdn.example.com/photo-2x.png": { ok: true, mimeType: "image/png", base64: "UEhPVE8=", byteLength: 5 },
-  };
-
-  const result = await api.captureDocument({
+  // 1b. Full page capture wires single-file-core options (deduplication, unused CSS/fonts, CSP, viewportWidth)
+  const fetched = [];
+  const fullRes = await api.captureDocument({
     doc,
-    pageUrl: url,
-    options: { mode: "page", removeScripts: true, removeHiddenElements: true, removeAlternativeFonts: true, removeAlternativeImages: true, loadDeferredImages: true, compressHTML: true, blockExternalRequests: true },
-    fetchResourceOverride: async (targetUrl) => {
-      fetchedUrls.push(targetUrl);
-      return fakeAssets[targetUrl] || { ok: false };
+    pageUrl: "https://example.com/docs/audit",
+    options: { mode: "page", removeUnusedStyles: true, loadDeferredImages: true, removeScripts: true },
+    fetchResourceOverride: async (u) => {
+      fetched.push(u);
+      return { ok: true, mimeType: "image/png", base64: "iVBORw==" };
     },
   });
+  check(`[${label}] captureDocument delegates to single-file-core with groupDuplicateImages, unused CSS/font pruning & viewportWidth`,
+    fullRes.ok === true
+      && fullRes.isSingleFileZ === false
+      && fullRes.html.includes("Page saved with SingleFile")
+      && fullRes.viewportWidth === 390
+      && fullRes.resourceCount === 2
+      && capturedSfOpts?.groupDuplicateImages === true
+      && capturedSfOpts?.removeUnusedStyles === true
+      && capturedSfOpts?.removeUnusedFonts === true
+      && capturedSfOpts?.insertMetaCSP === true
+      && fetched.includes("https://cdn.example.com/photo.png"));
 
-  check(`[${label}] captureDocument produces complete static offline HTML with SingleFile metadata & CSP`,
-    result.ok === true
-      && result.html.startsWith("<!DOCTYPE html>")
-      && result.html.includes("Page saved with wBlock SingleFile")
-      && result.html.includes("url: https://example.com/docs/audit")
-      && result.html.includes("default-src 'none'")
-      && result.html.includes('name="referrer" content="no-referrer"'));
-
-  check(`[${label}] inlines @import (cycle-safe), CSSOM, adoptedStyleSheets, woff2 font only, and lazy image`,
-    result.html.includes("@media screen{body { color: #111; }}")
-      && result.html.includes("data:font/woff2;base64,V09GRjI=")
-      && !fetchedUrls.includes("https://example.com/fonts/a.eot")
-      && result.html.includes("data:image/png;base64,Qkc=")
-      && result.html.includes(".adopted { color: red; }")
-      && result.html.includes("data:image/png;base64,UEhPVE8=")
-      && !result.html.includes("srcset="));
-
-  check(`[${label}] snapshots canvas, syncs form state, scrubs passwords, preserves Shadow DOM & iframe srcdoc`,
-    result.html.includes('src="data:image/png;base64,CANVASDATA"')
-      && result.html.includes('value="Alice"')
-      && !result.html.includes("super-secret-password")
-      && !result.html.includes("pre-filled-secret")
-      && result.html.includes("checked")
-      && result.html.includes("<textarea>Saved note</textarea>")
-      && result.html.includes('<template shadowrootmode="open">')
-      && result.html.includes("Inside Shadow")
-      && result.html.includes("srcdoc=")
-      && result.html.includes("Embedded Frame Text"));
-
-  check(`[${label}] strips scripts, inline handlers, javascript: hrefs, hidden ads, and internal toast overlay`,
-    !result.html.includes("<script")
-      && !result.html.includes("onclick=")
-      && !result.html.includes("javascript:alert")
-      && !result.html.includes("ad-banner")
-      && !result.html.includes("wblock-singlefile-root")
-      && result.html.includes('href="https://example.com/docs/next"'));
-
-  // 1e. removeFrames: true strips iframe
-  const noFrames = await api.captureDocument({
+  // 1c. SingleFileZ mode produces binary self-extracting ZIP HTML Uint8Array
+  const sfzRes = await api.captureDocument({
     doc,
-    pageUrl: url,
-    options: { removeFrames: true },
-    fetchResourceOverride: async (u) => fakeAssets[u] || { ok: false },
+    pageUrl: "https://example.com/docs/sfz",
+    options: { mode: "page", compressContent: true, zipScript: ZIP_MIN_SCRIPT },
+    fetchResourceOverride: async () => ({ ok: true, mimeType: "image/png", base64: "iVBORw==" }),
   });
-  check(`[${label}] removeFrames option strips iframe elements`,
-    !noFrames.html.includes("<iframe"));
+  const sfzBuf = sfzRes.binaryBytes ? Buffer.from(sfzRes.binaryBytes) : Buffer.alloc(0);
+  check(`[${label}] SingleFileZ mode outputs binary self-extracting HTML+ZIP Uint8Array`,
+    sfzRes.ok === true
+      && sfzRes.isSingleFileZ === true
+      && sfzRes.binaryBytes instanceof Uint8Array
+      && sfzRes.byteLength === sfzBuf.length
+      && sfzBuf.subarray(0, 256).toString("latin1").includes("<html data-sfz>")
+      && sfzBuf.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06])));
 
-  // 1f. Save Selection mode keeps only selected node + body styles, errors cleanly when no selection
+  // 1d. Readability Reader Mode extracts article HTML and passes it to single-file-core
+  const readerRes = await api.captureDocument({
+    doc,
+    pageUrl: "https://example.com/blog/post",
+    options: { mode: "reader" },
+    fetchResourceOverride: async () => ({ ok: true, mimeType: "image/png", base64: "iVBORw==" }),
+  });
+  let notReadableErr = null;
+  try {
+    await api.captureDocument({ doc: { ...doc, _unreadable: true }, pageUrl: "https://example.com/", options: { mode: "reader" } });
+  } catch (err) {
+    notReadableErr = err;
+  }
+  check(`[${label}] Reader Mode extracts clean Readability article and errors cleanly with NOT_READABLE when empty`,
+    readerRes.ok === true
+      && readerRes.readerMode === true
+      && readerRes.title === "Clean Reader Article"
+      && capturedSfOpts?.doc?.rawHtml?.includes("wblock-reader-shell")
+      && capturedSfOpts?.doc?.rawHtml?.includes("Tech Journal")
+      && notReadableErr?.code === "NOT_READABLE");
+
+  // 1e. Selection mode marks & cleans up attributes and rejects empty selection with NO_SELECTION
   let noSelError = null;
   try {
-    await api.captureDocument({ doc, pageUrl: url, options: { mode: "selection" } });
+    await api.captureDocument({ doc, pageUrl: "https://example.com/", options: { mode: "selection" } });
   } catch (err) {
     noSelError = err;
   }
-  const selDocWrap = createMiniDocument({ title: "Selection Test", url });
-  const bodyStyle = selDocWrap.doc.createElement("style");
-  bodyStyle.textContent = ".kept { color: green; }";
-  selDocWrap.doc.body.appendChild(bodyStyle);
-  const keptP = selDocWrap.doc.createElement("p");
-  keptP.className = "kept";
-  const keptText = selDocWrap.doc.createTextNode("Hello Selected World");
-  keptP.appendChild(keptText);
-  const droppedP = selDocWrap.doc.createElement("p");
-  droppedP.textContent = "Unselected Paragraph";
-  selDocWrap.doc.body.appendChild(keptP);
-  selDocWrap.doc.body.appendChild(droppedP);
-  selDocWrap.doc.setSelection({
-    rangeCount: 1,
-    isCollapsed: false,
-    getRangeAt: () => ({
-      collapsed: false,
-      commonAncestorContainer: keptP,
-      startContainer: keptText,
-      endContainer: keptText,
-      startOffset: 6,
-      endOffset: 14,
-      intersectsNode: (n) => n === keptP || n === keptText,
+  const selEl = makeFakeElement("p");
+  const selText = { nodeType: 3, data: "Selected text", parentElement: selEl };
+  selEl.childNodes = [selText];
+  const selDoc = {
+    ...doc,
+    createTreeWalker: () => {
+      const nodes = [selEl, selText];
+      let idx = 0;
+      return {
+        get currentNode() { return nodes[idx] || null; },
+        nextNode() { idx += 1; return nodes[idx] || null; },
+      };
+    },
+    defaultView: {
+      ...doc.defaultView,
+      getSelection: () => ({
+        rangeCount: 1,
+        isCollapsed: false,
+        getRangeAt: () => ({
+          collapsed: false,
+          commonAncestorContainer: selEl,
+          startContainer: selText,
+          endContainer: selText,
+          startOffset: 0,
+          endOffset: 8,
+        }),
+      }),
+    },
+  };
+  const selRes = await api.captureDocument({
+    doc: selDoc,
+    pageUrl: "https://example.com/",
+    options: { mode: "selection" },
+    fetchResourceOverride: async () => ({ ok: true, mimeType: "image/png", base64: "iVBORw==" }),
+  });
+  check(`[${label}] Selection mode throws NO_SELECTION when empty, passes selected=true, and cleans up markers`,
+    noSelError?.code === "NO_SELECTION"
+      && selRes.ok === true
+      && selRes.selectionOnly === true
+      && capturedSfOpts?.selected === true
+      && selEl.getAttribute("data-single-file-selected-content") === null);
+
+  // 1f. normalizeOptions enforces saveToApp=true, downloadInBrowser=false, compressContent=false for pdf/image exports
+  const pdfOpts = api.normalizeOptions({ exportFormat: "pdf", compressContent: true, saveToApp: false, downloadInBrowser: true });
+  const imgOpts = api.normalizeOptions({ exportFormat: "IMAGE", compressContent: true, saveToApp: false, downloadInBrowser: true });
+  const readerOpts = api.normalizeOptions({ mode: "READER", compressContent: true });
+  check(`[${label}] normalizeOptions enforces PDF/Image handoff flags and supports reader + SingleFileZ modes`,
+    pdfOpts.exportFormat === "pdf" && pdfOpts.saveToApp === true && pdfOpts.downloadInBrowser === false && pdfOpts.compressContent === false
+      && imgOpts.exportFormat === "image" && imgOpts.saveToApp === true && imgOpts.downloadInBrowser === false && imgOpts.compressContent === false
+      && readerOpts.mode === "reader" && readerOpts.compressContent === true);
+
+  // 1g. Subframe mode installs only singlefile.fetchFrame listener and returns base64
+  const sub = loadArchiver(source, {
+    href: "https://embed.example.org/frame",
+    topWindow: { other: true },
+    fetchFn: async (u) => ({
+      status: 200,
+      url: u,
+      headers: new Headers([["content-type", "image/png"]]),
+      arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer,
     }),
   });
-  const selResult = await api.captureDocument({ doc: selDocWrap.doc, pageUrl: url, options: { mode: "selection" } });
-  check(`[${label}] selection mode errors cleanly with NO_SELECTION when empty and slices selected text + body styles`,
-    noSelError?.code === "NO_SELECTION"
-      && selResult.ok === true
-      && selResult.selectionOnly === true
-      && selResult.html.includes("Selected")
-      && !selResult.html.includes("Unselected Paragraph")
-      && selResult.html.includes(".kept { color: green; }"));
-
-  // 1g. exportFormat normalization & viewportWidth metadata
-  const pdfOpts = api.normalizeOptions({ exportFormat: "pdf", saveToApp: false, downloadInBrowser: true });
-  const imgOpts = api.normalizeOptions({ exportFormat: "IMAGE", saveToApp: false, downloadInBrowser: true });
-  check(`[${label}] normalizeOptions enforces saveToApp=true and downloadInBrowser=false for pdf/image exports`,
-    pdfOpts.exportFormat === "pdf" && pdfOpts.saveToApp === true && pdfOpts.downloadInBrowser === false
-      && imgOpts.exportFormat === "image" && imgOpts.saveToApp === true && imgOpts.downloadInBrowser === false);
-
-  const vpWrap = createMiniDocument({ title: "Viewport Test", url });
-  vpWrap.doc.defaultView.innerWidth = 390;
-  const vpRes = await api.captureDocument({ doc: vpWrap.doc, pageUrl: url, options: { mode: "page" } });
-  check(`[${label}] captureDocument records viewportWidth for native PDF/Image rendering`,
-    vpRes.ok === true && vpRes.viewportWidth === 390);
+  sub.sandbox.frameId = "frame-42";
+  const subResp = await new Promise((resolve) => {
+    sub.runtimeListeners[0]({ method: "singlefile.fetchFrame", frameId: "frame-42", url: "https://embed.example.org/a.png" }, {}, resolve);
+  });
+  check(`[${label}] sub-frame mode installs lightweight singlefile.fetchFrame responder without top-frame API`,
+    sub.api === undefined && subResp?.status === 200 && subResp?.base64 === "iVBORw==");
 
   // 1h. Cloudflare challenge bailout
   const cfSandbox = loadArchiver(source, { href: "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b" });
@@ -502,28 +395,43 @@ for (const [label, source] of ARCHIVER_FILES) {
 for (const [label, filePath] of BACKGROUND_FILES) {
   const nativeCalls = [];
   const tabMessages = [];
-  const createdMenus = [];
+  const fetchCalls = [];
 
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, opts = {}) => {
+    fetchCalls.push({ url, opts });
+    if (String(url).endsWith("singlefile/single-file-zip.min.js")) {
+      return { ok: true, status: 200, text: async () => ZIP_MIN_SCRIPT };
+    }
+    if (String(url).endsWith("singlefile/single-file-z-worker.js")) {
+      return { ok: true, status: 200, text: async () => "/* worker */" };
+    }
     if (url === "https://cdn.example.com/small.png") {
       const bytes = new Uint8Array([137, 80, 78, 71]);
       return {
         ok: true,
         status: 200,
-        headers: { get: (k) => (k.toLowerCase() === "content-type" ? "image/png" : String(bytes.byteLength)) },
+        url,
+        headers: {
+          get: (k) => (k.toLowerCase() === "content-type" ? "image/png" : String(bytes.byteLength)),
+          forEach: (cb) => cb("image/png", "content-type"),
+        },
         arrayBuffer: async () => bytes.buffer,
       };
+    }
+    if (url === "https://mmbiz.qpic.cn/anti-hotlink.jpg") {
+      return { ok: false, status: 403, url, headers: { get: () => "" } };
     }
     if (url === "https://cdn.example.com/huge.bin") {
       return {
         ok: true,
         status: 200,
+        url,
         headers: { get: (k) => (k.toLowerCase() === "content-length" ? String(30 * 1024 * 1024) : "application/octet-stream") },
         arrayBuffer: async () => new ArrayBuffer(0),
       };
     }
-    return { ok: false, status: 404, headers: { get: () => "" } };
+    return { ok: false, status: 404, url, headers: { get: () => "" } };
   };
 
   try {
@@ -533,15 +441,21 @@ for (const [label, filePath] of BACKGROUND_FILES) {
         id,
         url: id === 99 ? "https://challenges.cloudflare.com/turnstile" : "https://example.com/article",
       }),
-      tabMessageHandler: async (tabId, msg) => {
-        tabMessages.push({ tabId, msg });
+      tabMessageHandler: async (tabId, msg, opts) => {
+        tabMessages.push({ tabId, msg, opts });
         if (msg?.action === "wblock:singlefile:capture") {
           return { ok: true, byteLength: 2048, resourceCount: 3, savedToApp: true };
+        }
+        if (msg?.method === "singlefile.fetchFrame") {
+          return { status: 200, url: msg.url, headers: [["content-type", "text/css"]], base64: "Ym9keXt9" };
         }
         return { ok: true };
       },
       nativeHandler: (m) => {
         nativeCalls.push(m);
+        if (m.action === "fetchSingleFileResource" && m.url === "https://mmbiz.qpic.cn/anti-hotlink.jpg") {
+          return { ok: true, status: 200, url: m.url, mimeType: "image/jpeg", base64: "/9j/4A==", byteLength: 4 };
+        }
         if (m.action === "beginSavedPageUpload") return { ok: true, uploadId: m.uploadId };
         if (m.action === "appendSavedPageChunk") return { ok: true, chunkIndex: m.chunkIndex };
         if (m.action === "finishSavedPageUpload") {
@@ -553,38 +467,79 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     });
     await settle(25);
 
-    // Context menu clicks trigger SingleFile page, selection, PDF, and Image captures
+    // Dynamic document_start MAIN-world hooks registration with Cloudflare exclusions & toggle off
+    const hooksReg = h.getRegistered().find((s) => s.id === "wblock-singlefile-hooks");
+    h.storage["wblock.singlefile.options.v1"] = { captureHooksEnabled: false };
+    await h.onMessage({ action: "wblock:singlefile:syncHooks" }, { origin: "null" });
+    await settle(15);
+    const hooksRemoved = !h.getRegistered().some((s) => s.id === "wblock-singlefile-hooks");
+    h.storage["wblock.singlefile.options.v1"] = { captureHooksEnabled: true };
+    await h.onMessage({ action: "wblock:singlefile:syncHooks" }, { origin: "null" });
+    await settle(15);
+    check(`[${label}] dynamically registers document_start MAIN-world SingleFile hooks (excluding Cloudflare) and honors toggle`,
+      hooksReg?.world === "MAIN"
+        && hooksReg?.runAt === "document_start"
+        && hooksReg?.allFrames === true
+        && hooksReg?.js?.includes("singlefile/single-file-hooks-frames.js")
+        && hooksReg?.excludeMatches?.includes("*://challenges.cloudflare.com/*")
+        && hooksRemoved === true
+        && h.getRegistered().some((s) => s.id === "wblock-singlefile-hooks"));
+
+    // Context menu clicks inject single-file-core (+ allFrames single-file-frames & Readability for Reader Mode)
     h.executed.length = 0;
     tabMessages.length = 0;
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-page" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-selection" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
+    h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-reader" }, { id: 1, url: "https://example.com/article" });
+    await settle(20);
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-pdf" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
     h.events.onContextMenuClicked.emit({ menuItemId: "wblock-singlefile-save-image" }, { id: 1, url: "https://example.com/article" });
     await settle(20);
-    check(`[${label}] context menu clicks trigger SingleFile Page, Selection, PDF, and Image captures`,
-      h.executed.some((e) => Array.isArray(e.files) && e.files.includes("page-archiver.js"))
+    check(`[${label}] context menu clicks inject single-file-core, allFrames frames bridge, and Readability for Reader Mode`,
+      h.executed.some((e) => e.target?.allFrames === true && e.files?.includes("singlefile/single-file-frames.js"))
+        && h.executed.some((e) => e.files?.includes("singlefile/single-file.js") && e.files?.includes("page-archiver.js"))
+        && h.executed.some((e) => e.files?.includes("singlefile/Readability.js"))
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "page")
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "selection")
+        && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.mode === "reader")
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.exportFormat === "pdf")
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture" && m.msg?.options?.exportFormat === "image"));
 
-    // fetchResource validation & success
+    // single-file-core frameTree, lazyTimeout, and fetchFrame relays
+    tabMessages.length = 0;
+    await h.onMessage({ method: "singlefile.frameTree.initResponse", sessionId: "s1", frames: [] }, { tab: { id: 1 }, frameId: 2 });
+    const ffResp = await h.onMessage({ method: "singlefile.fetchFrame", frameId: "f2", url: "https://sub.example/a.css" }, { tab: { id: 1 }, frameId: 0 });
+    await h.onMessage({ method: "singlefile.lazyTimeout.setTimeout", type: "idle", id: 7, delay: 5 }, { tab: { id: 1 }, frameId: 0 });
+    await sleep(25);
+    await settle(10);
+    check(`[${label}] relays singlefile.frameTree, singlefile.fetchFrame, and singlefile.lazyTimeout protocols`,
+      tabMessages.some((m) => m.msg?.method === "singlefile.frameTree.initResponse" && m.opts?.frameId === 0)
+        && ffResp?.status === 200 && ffResp?.base64 === "Ym9keXt9"
+        && tabMessages.some((m) => m.msg?.method === "singlefile.lazyTimeout.onTimeout" && m.msg?.id === 7));
+
+    // fetchResource NEVER sets illegal cross-origin RequestInit.referrer AND falls back to native Referer proxy on 403
+    fetchCalls.length = 0;
+    nativeCalls.length = 0;
     const badSender = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://cdn.example.com/small.png" }, {});
     const badScheme = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "file:///etc/passwd" }, { tab: { id: 1 }, url: "https://example.com/" });
     const tooLarge = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://cdn.example.com/huge.bin", maxBytes: 1024 * 1024 }, { tab: { id: 1 }, url: "https://example.com/" });
-    const goodFetch = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://cdn.example.com/small.png" }, { tab: { id: 1 }, url: "https://example.com/" });
-    check(`[${label}] wblock:singlefile:fetchResource enforces sender/scheme/size checks and returns base64`,
+    const goodFetch = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://cdn.example.com/small.png", referer: "https://example.com/post" }, { tab: { id: 1 }, url: "https://example.com/" });
+    const antiHotlink = await h.onMessage({ action: "wblock:singlefile:fetchResource", url: "https://mmbiz.qpic.cn/anti-hotlink.jpg", referer: "https://mp.weixin.qq.com/s/abc" }, { tab: { id: 1 }, url: "https://mp.weixin.qq.com/s/abc" });
+    const nativeFetchCall = nativeCalls.find((c) => c.action === "fetchSingleFileResource");
+    const noIllegalReferrer = fetchCalls.every((c) => c.opts?.referrer === undefined);
+    check(`[${label}] wblock:singlefile:fetchResource avoids illegal Fetch referrer, enforces checks, and falls back to native Referer on 403`,
       badSender?.ok === false
         && badScheme?.ok === false
         && tooLarge?.ok === false
-        && goodFetch?.ok === true
-        && goodFetch.mimeType === "image/png"
-        && goodFetch.base64 === "iVBORw==");
+        && noIllegalReferrer === true
+        && goodFetch?.ok === true && goodFetch.mimeType === "image/png" && goodFetch.base64 === "iVBORw=="
+        && antiHotlink?.ok === true && antiHotlink.mimeType === "image/jpeg" && antiHotlink.base64 === "/9j/4A=="
+        && nativeFetchCall?.referer === "https://mp.weixin.qq.com/s/abc");
 
-    // storeNativeArchive multi-chunk upload (> 384 KB -> 3 chunks) with viewportWidth & exportFormat
+    // storeNativeArchive multi-chunk upload + binary SingleFileZ streaming upload
     nativeCalls.length = 0;
     const bigHtml = "<!DOCTYPE html><html><body>" + "A".repeat(800_000) + "</body></html>";
     const storeResp = await h.onMessage({
@@ -611,6 +566,37 @@ for (const [label, filePath] of BACKGROUND_FILES) {
         && finishCall?.uploadId === beginCall?.uploadId
         && finishCall?.exportFormat === "pdf");
 
+    // Streaming binary SingleFileZ upload preserves exact raw bytes across chunk boundaries
+    nativeCalls.length = 0;
+    const rawZipSample = Buffer.concat([Buffer.from("<html data-sfz><!--"), Buffer.alloc(500_000, 0xAB), Buffer.from([0x50, 0x4b, 0x05, 0x06])]);
+    const bStream = await h.onMessage({
+      action: "wblock:singlefile:beginArchiveStream",
+      title: "SFZ Stream",
+      url: "https://example.com/sfz",
+      host: "example.com",
+      filename: "SFZ Stream.html",
+      totalBytes: rawZipSample.length,
+      isSingleFileZ: true,
+    }, { tab: { id: 1 }, url: "https://example.com/sfz" });
+    await h.onMessage({
+      action: "wblock:singlefile:appendArchiveStream",
+      uploadId: bStream.uploadId,
+      dataBase64: rawZipSample.subarray(0, 250_000).toString("base64"),
+    }, { tab: { id: 1 }, url: "https://example.com/sfz" });
+    await h.onMessage({
+      action: "wblock:singlefile:appendArchiveStream",
+      uploadId: bStream.uploadId,
+      dataBase64: rawZipSample.subarray(250_000).toString("base64"),
+    }, { tab: { id: 1 }, url: "https://example.com/sfz" });
+    const fStream = await h.onMessage({
+      action: "wblock:singlefile:finishArchiveStream",
+      uploadId: bStream.uploadId,
+    }, { tab: { id: 1 }, url: "https://example.com/sfz" });
+    const streamedChunks = nativeCalls.filter((c) => c.action === "appendSavedPageChunk");
+    const reassembled = Buffer.concat(streamedChunks.map((c) => Buffer.from(c.data, "base64")));
+    check(`[${label}] streaming archive upload preserves exact binary SingleFileZ bytes across native chunks`,
+      bStream?.ok === true && fStream?.ok === true && streamedChunks.length === 2 && reassembled.equals(rawZipSample));
+
     // openSavedPages forwards exportFormat and encodes export query param
     nativeCalls.length = 0;
     const openResp = await h.onMessage({
@@ -629,11 +615,11 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     const cfSave = await h.onMessage({ action: "wblock:singlefile:savePage", tabId: 99 }, { origin: "null" });
     h.executed.length = 0;
     const okSave = await h.onMessage({ action: "wblock:singlefile:savePage", tabId: 1, options: { mode: "page" } }, { origin: "null" });
-    check(`[${label}] wblock:singlefile:savePage rejects content scripts and Cloudflare tabs, injects page-archiver.js for popup`,
+    check(`[${label}] wblock:singlefile:savePage rejects content scripts and Cloudflare tabs, injects single-file-core + page-archiver.js`,
       unauthSave?.ok === false
         && cfSave?.ok === false
         && okSave?.ok === true
-        && h.executed.some((e) => Array.isArray(e.files) && e.files.includes("page-archiver.js"))
+        && h.executed.some((e) => Array.isArray(e.files) && e.files.includes("singlefile/single-file.js") && e.files.includes("page-archiver.js"))
         && tabMessages.some((m) => m.msg?.action === "wblock:singlefile:capture"));
   } finally {
     globalThis.fetch = originalFetch;
@@ -641,7 +627,7 @@ for (const [label, filePath] of BACKGROUND_FILES) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. popup.js SingleFile & PDF/Image UI integration
+// 3. popup.js SingleFile, Reader Mode, SingleFileZ, Hooks & PDF/Image UI integration
 // ---------------------------------------------------------------------------
 {
   const rawPopup = readRepo("wBlock Scripts (iOS)", "Resources", "pages", "popup", "popup.js");
@@ -649,7 +635,6 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     "const load = refreshUi();",
     "const load = globalThis.__popupLoadPromise = refreshUi();",
   );
-  const timers = createFakeTimers();
   const elements = new Map();
   const ids = [
     "blocking-status", "enable-toggle", "site-enabled-toggle", "userscripts-site-toggle", "error",
@@ -665,11 +650,12 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     "zapper-rules-toggle", "videos-section", "videos-toggle", "videos-count", "video-sniffer-toggle",
     "videos-panel", "videos-list", "videos-empty", "video-longpress-row", "video-longpress-toggle",
     "videos-rescan", "open-video-downloads",
-    "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-selection",
+    "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-reader", "singlefile-save-selection",
     "singlefile-save-pdf", "singlefile-save-image",
     "singlefile-status", "singlefile-options-toggle", "singlefile-options-panel",
     "sf-opt-save-app", "sf-opt-browser-dl", "sf-opt-remove-scripts", "sf-opt-remove-hidden",
-    "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-remove-frames", "open-saved-pages",
+    "sf-opt-remove-unused", "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-singlefilez",
+    "sf-opt-capture-hooks", "sf-opt-remove-frames", "open-saved-pages",
   ];
   for (const id of ids) elements.set(id, makeFakeElement(id.startsWith("sf-opt-") ? "input" : "div", id));
   const storage = new Map();
@@ -772,6 +758,19 @@ for (const [label, filePath] of BACKGROUND_FILES) {
       && saveReq?.options?.mode === "page"
       && elements.get("singlefile-status").textContent.includes("1.46 MB"));
 
+  // Click Save Reader (Readability) + NOT_READABLE error handling
+  runtimeMessages.length = 0;
+  nextSaveReply = { ok: true, byteLength: 245_760, resourceCount: 4, readerMode: true };
+  elements.get("singlefile-save-reader").dispatchEvent({ type: "click" });
+  await settle(15);
+  const readerReq = runtimeMessages.find((m) => m.action === "wblock:singlefile:savePage");
+  nextSaveReply = { ok: false, code: "NOT_READABLE", error: "Not readable" };
+  elements.get("singlefile-save-reader").dispatchEvent({ type: "click" });
+  await settle(15);
+  check("[popup.js] Save Reader button invokes mode=reader and displays friendly error on NOT_READABLE",
+    readerReq?.options?.mode === "reader"
+      && elements.get("singlefile-status").textContent.includes("No readable article"));
+
   // Click Save PDF
   nativeMessages.length = 0;
   runtimeMessages.length = 0;
@@ -820,15 +819,25 @@ for (const [label, filePath] of BACKGROUND_FILES) {
   check("[popup.js] Save Selection displays friendly error when nothing is selected",
     elements.get("singlefile-status").textContent.includes("Select some content"));
 
-  // Disabling both save destinations keeps downloadInBrowser on and persists to storage
+  // Toggle SingleFileZ & Capture Hooks + preserve at least one destination
+  runtimeMessages.length = 0;
+  elements.get("sf-opt-singlefilez").checked = true;
+  elements.get("sf-opt-singlefilez").dispatchEvent({ type: "change" });
+  elements.get("sf-opt-capture-hooks").checked = false;
+  elements.get("sf-opt-capture-hooks").dispatchEvent({ type: "change" });
   elements.get("sf-opt-save-app").checked = false;
   elements.get("sf-opt-save-app").dispatchEvent({ type: "change" });
   elements.get("sf-opt-browser-dl").checked = false;
   elements.get("sf-opt-browser-dl").dispatchEvent({ type: "change" });
-  await settle(10);
+  await settle(15);
   const savedOpts = storage.get("wblock.singlefile.options.v1");
-  check("[popup.js] SingleFile options persist to storage and preserve at least one destination",
-    savedOpts && savedOpts.saveToApp === false && savedOpts.downloadInBrowser === true);
+  check("[popup.js] SingleFile options persist SingleFileZ & hooks, notify syncHooks, and preserve destination",
+    savedOpts
+      && savedOpts.compressContent === true
+      && savedOpts.captureHooksEnabled === false
+      && savedOpts.saveToApp === false
+      && savedOpts.downloadInBrowser === true
+      && runtimeMessages.some((m) => m.action === "wblock:singlefile:syncHooks"));
 
   // Open Saved Pages link
   elements.get("open-saved-pages").dispatchEvent({ type: "click" });
@@ -861,11 +870,12 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     "zapper-rules-toggle", "videos-section", "videos-toggle", "videos-count", "video-sniffer-toggle",
     "videos-panel", "videos-list", "videos-empty", "video-longpress-row", "video-longpress-toggle",
     "videos-rescan", "open-video-downloads",
-    "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-selection",
+    "singlefile-section", "singlefile-badge", "singlefile-save-page", "singlefile-save-reader", "singlefile-save-selection",
     "singlefile-save-pdf", "singlefile-save-image",
     "singlefile-status", "singlefile-options-toggle", "singlefile-options-panel",
     "sf-opt-save-app", "sf-opt-browser-dl", "sf-opt-remove-scripts", "sf-opt-remove-hidden",
-    "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-remove-frames", "open-saved-pages",
+    "sf-opt-remove-unused", "sf-opt-load-lazy", "sf-opt-compress", "sf-opt-singlefilez",
+    "sf-opt-capture-hooks", "sf-opt-remove-frames", "open-saved-pages",
   ];
   for (const id of ids) elements.set(id, makeFakeElement(id.startsWith("sf-opt-") ? "input" : "div", id));
   const tabUpdates = [];
@@ -951,14 +961,12 @@ for (const [label, filePath] of BACKGROUND_FILES) {
   for (const fn of docListeners.get("DOMContentLoaded") || []) fn();
   await sandbox.__popupLoadPromise;
 
-  // Save PDF in iOS Free Sideload Mode preserves wblockfree:// + handoff=pasteboard&token=abc123
   elements.get("singlefile-save-pdf").dispatchEvent({ type: "click" });
   await settle(15);
   check("[popup.js iOS free mode] Save PDF navigates tab to exact wblockfree:// pasteboard handoff URL",
     tabUpdates.some((u) => u.tabId === 22
       && u.props?.url === "wblockfree://saved-pages?id=44444444-4444-4444-8444-444444444444&handoff=pasteboard&token=abc123&export=pdf"));
 
-  // Save Page (HTML) in iOS no-App-Group pasteboard handoff mode also opens wblockfree://
   tabUpdates.length = 0;
   nextSaveReply = {
     ok: true,
@@ -975,7 +983,6 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     tabUpdates.some((u) => u.tabId === 22
       && u.props?.url === "wblockfree://saved-pages?id=55555555-5555-4555-8555-555555555555&handoff=pasteboard&token=htmltok"));
 
-  // Open Saved Pages link uses wblockfree:// instead of wblockapp://
   tabUpdates.length = 0;
   elements.get("open-saved-pages").dispatchEvent({ type: "click" });
   await settle(15);

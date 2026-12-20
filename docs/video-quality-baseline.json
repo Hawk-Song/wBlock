@@ -1,0 +1,397 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-14T00:38:43.660Z",
+  "mode": "baseline",
+  "pillars": {
+    "functionalParity": {
+      "jsExtendedContracts": "11/11",
+      "nativeE2E": {
+        "hlsAES128RemuxPassed": true,
+        "range200GuardEnforced": false,
+        "rangedConcurrentPassed": true,
+        "separateAudioMuxPassed": true,
+        "streamingDirectPassed": true,
+        "streamingResume206Passed": true
+      }
+    },
+    "performance": {
+      "js": {
+        "bootMs": 1.402,
+        "idleScanMs": 0.631,
+        "idleStarQueries20Runs": 840,
+        "idlePerfEntriesScanned20Runs": 10000,
+        "xhrNoise1000Ms": 2.405,
+        "xhrListenersAttached1000": 1000,
+        "fetchNoise1000Ms": 1.525,
+        "hookIpcPerFrame": 1,
+        "mutationObserverRegistered": true
+      },
+      "native": {
+        "aes16MBDecryptMBps": 4944.3,
+        "hlsWriteAmpRatio": 3,
+        "m3u8Parse2000SegsMs": 13.39,
+        "rangeWriteAmpRatio": 2,
+        "tsLargeRemuxMBps": 228.5,
+        "tsLargeRemuxMs": 106.9,
+        "tsLargeSizeMB": 24.42,
+        "tsSmallRemuxMBps": 267.8,
+        "tsSmallRemuxMs": 22.8,
+        "tsSmallSizeMB": 6.09
+      }
+    },
+    "memory": {
+      "js": {
+        "spaNavigations": 200,
+        "totalUrlsInjected": 5000,
+        "maxReportedVideos": 25,
+        "heapDeltaMB": 3.06
+      },
+      "native": {
+        "fdEnd": 15,
+        "fdLeakCount": 0,
+        "fdStart": 15,
+        "memoryScalingLargeOverSmall": 4.64,
+        "soak30RoundsNetDeltaMB": 0,
+        "tsLargeMemAmpRatio": 1.6,
+        "tsLargePeakDeltaMB": 39.19,
+        "tsSmallMemAmpRatio": 1.38,
+        "tsSmallPeakDeltaMB": 8.44
+      }
+    },
+    "architecture": {
+      "maxFileLines": 1653,
+      "maxFuncLoc": 296,
+      "maxComplexity": 78,
+      "totalOversizedFunctions": 7,
+      "cohesionDebtCount": 15,
+      "hardViolationCount": 0,
+      "crashRiskCount": 7,
+      "p0CrashRiskCount": 2,
+      "forceUnwrapCount": 4,
+      "uncheckedSendableCount": 4
+    },
+    "crashSafety": {
+      "staticRisks": [
+        {
+          "id": "CR-01",
+          "severity": "P0",
+          "file": "wBlockCoreService/VideoRemuxer.swift",
+          "detail": "AVAssetWriterInput.requestMediaDataWhenReady calls group.leave() without an idempotent finish guard (double-leave EXC_BREAKPOINT risk)"
+        },
+        {
+          "id": "CR-03",
+          "severity": "P1",
+          "file": "wBlockCoreService/VideoRemuxer.swift",
+          "detail": "AVAssetExportSession / AVAssetWriter continuation lacks withTaskCancellationHandler (leaks work/handles on task cancel)"
+        },
+        {
+          "id": "PERF-03",
+          "severity": "P1",
+          "file": "wBlockCoreService/VideoRemuxer.swift",
+          "detail": "Silent fallback to AVAssetExportPresetHighestQuality triggers slow lossy full re-encode"
+        },
+        {
+          "id": "CR-02",
+          "severity": "P0",
+          "file": "wBlockCoreService/VideoDownloadManager.swift",
+          "detail": "fetchDataWithRetry accepts HTTP 200 when byteRange != nil instead of enforcing 206 Partial Content (multi-GB OOM & corruption risk)"
+        },
+        {
+          "id": "CR-05",
+          "severity": "P1",
+          "file": "wBlockCoreService/VideoDownloadManager.swift",
+          "detail": "ChunkedStreamingDownloader writes fileHandle in didReceive without lock synchronization against onCancel teardown"
+        },
+        {
+          "id": "CR-04",
+          "severity": "P1",
+          "file": "wBlockCoreService/WebPageVideoParser.swift",
+          "detail": "finishIfActive clears continuation before awaiting fetchAllCookies without re-checking cancellation"
+        },
+        {
+          "id": "SAFE-FORCE-UNWRAP",
+          "severity": "P2",
+          "file": "wBlockCoreService/VideoRemuxer.swift:977, wBlockCoreService/VideoRemuxer.swift:978, wBlockCoreService/VideoRemuxer.swift:1006, wBlockCoreService/VideoRemuxer.swift:1007",
+          "detail": "Found 4 force-unwrap/trap pattern(s)"
+        }
+      ],
+      "jsHostileFuzz": {
+        "total": 8,
+        "passed": 8
+      },
+      "nativeFuzzAndStress": {
+        "cancelStressRounds": 50,
+        "m3u8AndAESFuzzCases": 200,
+        "mpegTSFuzzCases": 500,
+        "totalCrashFreeCases": 950,
+        "urlAndParserFuzzCases": 200
+      }
+    }
+  },
+  "details": {
+    "files": [
+      {
+        "path": "wBlockCoreService/M3U8PlaylistParser.swift",
+        "layer": "core",
+        "totalLines": 572,
+        "codeLoc": 510,
+        "functionCount": 17,
+        "maxFuncLoc": 115,
+        "maxComplexity": 29,
+        "oversizedFunctionCount": 1,
+        "imports": [
+          "CommonCrypto",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDownloadManager.swift",
+        "layer": "core",
+        "totalLines": 1447,
+        "codeLoc": 1287,
+        "functionCount": 45,
+        "maxFuncLoc": 140,
+        "maxComplexity": 18,
+        "oversizedFunctionCount": 2,
+        "imports": [
+          "Combine",
+          "Foundation",
+          "os.log"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoDownloadModels.swift",
+        "layer": "core",
+        "totalLines": 565,
+        "codeLoc": 496,
+        "functionCount": 30,
+        "maxFuncLoc": 40,
+        "maxComplexity": 13,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "CryptoKit",
+          "Foundation",
+          "WBEngine"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/VideoRemuxer.swift",
+        "layer": "core",
+        "totalLines": 1072,
+        "codeLoc": 938,
+        "functionCount": 25,
+        "maxFuncLoc": 296,
+        "maxComplexity": 70,
+        "oversizedFunctionCount": 2,
+        "imports": [
+          "AudioToolbox",
+          "AVFoundation",
+          "CoreFoundation",
+          "CoreMedia",
+          "Foundation"
+        ]
+      },
+      {
+        "path": "wBlockCoreService/WebPageVideoParser.swift",
+        "layer": "core",
+        "totalLines": 670,
+        "codeLoc": 523,
+        "functionCount": 25,
+        "maxFuncLoc": 72,
+        "maxComplexity": 16,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "Foundation",
+          "WebKit"
+        ]
+      },
+      {
+        "path": "wBlock/AddVideoDownloadSheet.swift",
+        "layer": "ui",
+        "totalLines": 361,
+        "codeLoc": 325,
+        "functionCount": 10,
+        "maxFuncLoc": 42,
+        "maxComplexity": 10,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AppKit",
+          "UIKit",
+          "SwiftUI",
+          "wBlockCoreService"
+        ]
+      },
+      {
+        "path": "wBlock/VideoDownloadsView.swift",
+        "layer": "ui",
+        "totalLines": 1653,
+        "codeLoc": 1498,
+        "functionCount": 22,
+        "maxFuncLoc": 88,
+        "maxComplexity": 9,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "Combine",
+          "CoreGraphics",
+          "CoreMedia",
+          "SwiftUI",
+          "UniformTypeIdentifiers",
+          "wBlockCoreService",
+          "AppKit",
+          "Photos",
+          "UIKit"
+        ]
+      },
+      {
+        "path": "wBlock/VideoPlayerSheet.swift",
+        "layer": "ui",
+        "totalLines": 268,
+        "codeLoc": 232,
+        "functionCount": 11,
+        "maxFuncLoc": 34,
+        "maxComplexity": 7,
+        "oversizedFunctionCount": 0,
+        "imports": [
+          "AVFoundation",
+          "AVKit",
+          "Combine",
+          "SwiftUI",
+          "wBlockCoreService",
+          "AppKit",
+          "UIKit"
+        ]
+      },
+      {
+        "path": "extension-src/video-sniffer-page.js",
+        "layer": "extension",
+        "totalLines": 916,
+        "codeLoc": 843,
+        "functionCount": 32,
+        "maxFuncLoc": 119,
+        "maxComplexity": 78,
+        "oversizedFunctionCount": 1,
+        "imports": []
+      },
+      {
+        "path": "extension-src/video-sniffer.js",
+        "layer": "extension",
+        "totalLines": 557,
+        "codeLoc": 477,
+        "functionCount": 19,
+        "maxFuncLoc": 121,
+        "maxComplexity": 30,
+        "oversizedFunctionCount": 1,
+        "imports": []
+      }
+    ],
+    "hardViolations": [],
+    "cohesionDebts": [
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlockCoreService/M3U8PlaylistParser.swift",
+        "actual": 572,
+        "limit": 550,
+        "detail": "wBlockCoreService/M3U8PlaylistParser.swift has 572 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "wBlockCoreService/M3U8PlaylistParser.swift:303",
+        "actual": 115,
+        "limit": 100,
+        "detail": "Oversized function (115 lines, complexity 29): private static func parseMedia(lines: [String], baseURL: URL) throws -> M3U8Medi"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlockCoreService/VideoDownloadManager.swift",
+        "actual": 1447,
+        "limit": 550,
+        "detail": "wBlockCoreService/VideoDownloadManager.swift has 1447 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "wBlockCoreService/VideoDownloadManager.swift:770",
+        "actual": 140,
+        "limit": 100,
+        "detail": "Oversized function (140 lines, complexity 18): private nonisolated static func downloadAndPackageMediaPlaylist("
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "wBlockCoreService/VideoDownloadManager.swift:987",
+        "actual": 107,
+        "limit": 100,
+        "detail": "Oversized function (107 lines, complexity 6): private nonisolated static func executeDirectDownload("
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlockCoreService/VideoDownloadModels.swift",
+        "actual": 565,
+        "limit": 550,
+        "detail": "wBlockCoreService/VideoDownloadModels.swift has 565 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlockCoreService/VideoRemuxer.swift",
+        "actual": 1072,
+        "limit": 550,
+        "detail": "wBlockCoreService/VideoRemuxer.swift has 1072 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "wBlockCoreService/VideoRemuxer.swift:172",
+        "actual": 140,
+        "limit": 100,
+        "detail": "Oversized function (140 lines, complexity 29): public static func remuxMPEGTS(tsURL: URL, outputURL: URL) async throws {"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "wBlockCoreService/VideoRemuxer.swift:473",
+        "actual": 296,
+        "limit": 100,
+        "detail": "Oversized function (296 lines, complexity 70): static func demux(data: Data) -> DemuxResult {"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlockCoreService/WebPageVideoParser.swift",
+        "actual": 670,
+        "limit": 550,
+        "detail": "wBlockCoreService/WebPageVideoParser.swift has 670 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "wBlock/VideoDownloadsView.swift",
+        "actual": 1653,
+        "limit": 550,
+        "detail": "wBlock/VideoDownloadsView.swift has 1653 lines (target <= 550)"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "extension-src/video-sniffer-page.js",
+        "actual": 916,
+        "limit": 500,
+        "detail": "extension-src/video-sniffer-page.js has 916 lines (target <= 500)"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "extension-src/video-sniffer-page.js:322",
+        "actual": 119,
+        "limit": 100,
+        "detail": "Oversized function (119 lines, complexity 52): const extractYouTubeVideos = () => {"
+      },
+      {
+        "id": "COH-FILE-LOC",
+        "file": "extension-src/video-sniffer.js",
+        "actual": 557,
+        "limit": 500,
+        "detail": "extension-src/video-sniffer.js has 557 lines (target <= 500)"
+      },
+      {
+        "id": "COH-FUNC-LOC",
+        "file": "extension-src/video-sniffer.js:352",
+        "actual": 121,
+        "limit": 100,
+        "detail": "Oversized function (121 lines, complexity 18): const showLongPressOverlay = (video, targetVideoEl = null) => {"
+      }
+    ]
+  }
+}

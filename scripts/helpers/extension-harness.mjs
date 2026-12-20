@@ -158,7 +158,7 @@ export function makeBackgroundHarness({
   dnrLimit = 30000, withDNR = true, supportsActionCount = true, throwOnFilteredGetDynamic = false,
   onGetDynamicRules = null, dnrRegexSupported = null, dnrUpdateHandler = null,
   canRegister = true, initialRegisteredScripts = [], onGetRegisteredScripts = null, registerScriptValidator = null,
-  permissions = true, isAllowedIncognito = false, actionOverrides = {},
+  permissions = true, isAllowedIncognito = false, actionOverrides = {}, withWebRequest = false,
   fakeTimers = false, MapImpl = Map, DateImpl = null, passAllNative = false, onListenerAdd = null,
 } = {}) {
   const storeObj = makeStorageLocal(storage, { clone: cloneStorage });
@@ -175,6 +175,7 @@ export function makeBackgroundHarness({
     onTabUpdated: makeEvent(onListenerAdd), onTabActivated: makeEvent(onListenerAdd),
     onTabCreated: makeEvent(onListenerAdd), onTabRemoved: makeEvent(onListenerAdd),
     onContextMenuClicked: makeEvent(onListenerAdd),
+    onWebRequestHeaders: makeEvent(onListenerAdd),
   };
 
   const state = {
@@ -290,6 +291,14 @@ export function makeBackgroundHarness({
       setBadgeBackgroundColor: async () => {},
       ...actionOverrides,
     },
+    ...(withWebRequest ? {
+      webRequest: {
+        onHeadersReceived: {
+          addListener: (fn) => events.onWebRequestHeaders.addListener(fn),
+          removeListener: (fn) => events.onWebRequestHeaders.removeListener(fn),
+        },
+      },
+    } : {}),
     i18n: { getMessage: () => "" },
   };
 

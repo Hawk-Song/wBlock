@@ -52,6 +52,35 @@ const EXPECTED_EXCLUDES = [
       && runGpc("debug.challenges.cloudflare.com", "/") === undefined
       && runGpc("example.com", "/cdn-cgi/challenge-platform/foo") === undefined
       && runGpc("example.com", "/")?.get?.() === true);
+
+  const hooksSource = readFileSync(path.join(resDir, "singlefile", "single-file-hooks-frames.js"), "utf8");
+  const runHooks = (hostname, pathname) => {
+    function Element() {}
+    const origAttach = function () { return {}; };
+    Element.prototype.attachShadow = origAttach;
+    function CSSStyleSheet() {}
+    CSSStyleSheet.prototype.insertRule = () => 0;
+    CSSStyleSheet.prototype.deleteRule = () => {};
+    const sb = {
+      location: { hostname, pathname, href: `https://${hostname}${pathname}` },
+      Element,
+      CSSStyleSheet,
+      FontFace: class {},
+      CustomEvent: class {},
+      MutationObserver: class { observe() {} disconnect() {} },
+      document: { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    sb.window = sb;
+    sb.globalThis = sb;
+    vm.runInContext(hooksSource, vm.createContext(sb));
+    return Element.prototype.attachShadow === origAttach;
+  };
+  check("singlefile/single-file-hooks-frames.js skips Cloudflare challenge frames without patching prototypes",
+    runHooks("challenges.cloudflare.com", "/cdn-cgi/challenge-platform/h/b") === true
+      && runHooks("debug.challenges.cloudflare.com", "/") === true
+      && runHooks("example.com", "/cdn-cgi/challenge-platform/foo") === true);
 }
 
 // 4. no-autoplay.js + no-autoplay-gate.js stay off Cloudflare challenges and avoid ShadowRoot/attachShadow expandos

@@ -2,6 +2,7 @@
 // SavedPageManager, and WebExtensionRequestHandler chunked archive uploads.
 // Run via scripts/run-ci-tests.sh.
 
+import Compression
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -21,6 +22,88 @@ private func respondAsync(_ message: [String: Any]) async -> [String: Any] {
             continuation.resume(returning: reply as? [String: Any] ?? [:])
         }
     }
+}
+
+private func makeSyntheticSingleFileZ(entries: [(name: String, content: Data, deflate: Bool)]) -> Data {
+    func appendLE16(_ buf: inout Data, _ v: UInt16) {
+        buf.append(UInt8(v & 0xFF))
+        buf.append(UInt8((v >> 8) & 0xFF))
+    }
+    func appendLE32(_ buf: inout Data, _ v: UInt32) {
+        buf.append(UInt8(v & 0xFF))
+        buf.append(UInt8((v >> 8) & 0xFF))
+        buf.append(UInt8((v >> 16) & 0xFF))
+        buf.append(UInt8((v >> 24) & 0xFF))
+    }
+    func rawDeflate(_ raw: Data) -> Data {
+        if raw.isEmpty { return Data() }
+        let cap = max(64, raw.count * 2)
+        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+        defer { dst.deallocate() }
+        let written = raw.withUnsafeBytes { ptr -> Int in
+            guard let base = ptr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_encode_buffer(dst, cap, base, raw.count, nil, COMPRESSION_ZLIB)
+        }
+        return Data(bytes: dst, count: written)
+    }
+
+    var out = Data("<!DOCTYPE html><html data-sfz><head><meta charset=\"utf-8\"><title>SFZ Archive Title</title></head><body><!--".utf8)
+    var cd = Data()
+    for entry in entries {
+        let localOffset = UInt32(out.count)
+        let nameData = Data(entry.name.utf8)
+        let payload = entry.deflate ? rawDeflate(entry.content) : entry.content
+        let method: UInt16 = entry.deflate ? 8 : 0
+
+        // Local file header
+        appendLE32(&out, 0x04034b50)
+        appendLE16(&out, 20)
+        appendLE16(&out, 0)
+        appendLE16(&out, method)
+        appendLE16(&out, 0)
+        appendLE16(&out, 0)
+        appendLE32(&out, 0)
+        appendLE32(&out, UInt32(payload.count))
+        appendLE32(&out, UInt32(entry.content.count))
+        appendLE16(&out, UInt16(nameData.count))
+        appendLE16(&out, 0)
+        out.append(nameData)
+        out.append(payload)
+
+        // Central directory entry
+        appendLE32(&cd, 0x02014b50)
+        appendLE16(&cd, 20)
+        appendLE16(&cd, 20)
+        appendLE16(&cd, 0)
+        appendLE16(&cd, method)
+        appendLE16(&cd, 0)
+        appendLE16(&cd, 0)
+        appendLE32(&cd, 0)
+        appendLE32(&cd, UInt32(payload.count))
+        appendLE32(&cd, UInt32(entry.content.count))
+        appendLE16(&cd, UInt16(nameData.count))
+        appendLE16(&cd, 0)
+        appendLE16(&cd, 0)
+        appendLE16(&cd, 0)
+        appendLE16(&cd, 0)
+        appendLE32(&cd, 0)
+        appendLE32(&cd, localOffset)
+        cd.append(nameData)
+    }
+
+    let cdOffset = UInt32(out.count)
+    out.append(cd)
+    // End of central directory
+    appendLE32(&out, 0x06054b50)
+    appendLE16(&out, 0)
+    appendLE16(&out, 0)
+    appendLE16(&out, UInt16(entries.count))
+    appendLE16(&out, UInt16(entries.count))
+    appendLE32(&out, UInt32(cd.count))
+    appendLE32(&out, cdOffset)
+    appendLE16(&out, 0)
+    out.append(Data("--></body></html>".utf8))
+    return out
 }
 
 private func makeSyntheticVectorPDF(width: CGFloat, height: CGFloat) -> Data {
@@ -499,6 +582,70 @@ struct SavedPagesTestRunner {
             )
         } catch {
             assertCheck(false, "Free sideload handoff test threw unexpected error: \(error)")
+        }
+
+        // 9. SingleFileZ native zero-JS unpacker, metadata extraction, path traversal guard & SSRF guard
+        do {
+            let indexHTML = Data("<!DOCTYPE html><html><head><title>Inner SFZ Page</title></head><body><img src=\"assets/pic.png\"></body></html>".utf8)
+            let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01])
+            let manifestJSON = Data("{\"url\":\"https://example.org/sfz-article\",\"archiveTime\":\"2026-12-13T04:00:00.000Z\"}".utf8)
+            let sfzData = makeSyntheticSingleFileZ(entries: [
+                ("index.html", indexHTML, true),
+                ("assets/pic.png", pngBytes, false),
+                ("manifest.json", manifestJSON, true),
+            ])
+
+            assertCheck(SingleFileZArchiveExtractor.isSingleFileZArchive(sfzData), "SingleFileZArchiveExtractor detects SingleFileZ HTML+ZIP archives")
+            assertCheck(!SingleFileZArchiveExtractor.isSingleFileZArchive(Data("<!DOCTYPE html><html><body>Plain</body></html>".utf8)), "SingleFileZArchiveExtractor ignores plain HTML files")
+
+            let sfzMeta = SavedPageStorage.extractMetadata(fromHTMLData: sfzData)
+            assertCheck(
+                sfzMeta.title == "SFZ Archive Title"
+                    && sfzMeta.sourceURL == "https://example.org/sfz-article"
+                    && sfzMeta.savedAt != nil,
+                "SavedPageStorage.extractMetadata parses SingleFileZ title, manifest URL, and archiveTime"
+            )
+
+            let extracted = try SingleFileZArchiveExtractor.extractToTemporaryDirectory(from: sfzData)
+            defer { extracted.cleanup() }
+            let unpackedIndex = try Data(contentsOf: extracted.indexHTMLURL)
+            let unpackedAsset = try Data(contentsOf: extracted.directoryURL.appendingPathComponent("assets/pic.png"))
+            assertCheck(
+                unpackedIndex == indexHTML && unpackedAsset == pngBytes && extracted.sourceURL == "https://example.org/sfz-article",
+                "SingleFileZArchiveExtractor inflates raw DEFLATE & STORE entries into isolated temp directory"
+            )
+
+            let traversalSFZ = makeSyntheticSingleFileZ(entries: [
+                ("../escape.html", Data("bad".utf8), false),
+                ("index.html", indexHTML, false),
+            ])
+            var rejectedZipSlip = false
+            do {
+                let bad = try SingleFileZArchiveExtractor.extractToTemporaryDirectory(from: traversalSFZ)
+                bad.cleanup()
+            } catch {
+                rejectedZipSlip = true
+            }
+            assertCheck(rejectedZipSlip, "SingleFileZArchiveExtractor rejects zip-slip path traversal entries")
+
+            // Native fetchSingleFileResource SSRF guard rejects private / loopback / file URLs
+            for unsafeURL in [
+                "http://127.0.0.1/admin",
+                "http://localhost:8080/",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://192.168.1.1/",
+                "http://[::1]/",
+                "file:///etc/passwd",
+            ] {
+                let resp = await respondAsync([
+                    "action": "fetchSingleFileResource",
+                    "url": unsafeURL,
+                    "referer": "https://example.com/",
+                ])
+                assertCheck((resp["ok"] as? Bool) == false, "fetchSingleFileResource SSRF guard blocks \(unsafeURL)")
+            }
+        } catch {
+            assertCheck(false, "SingleFileZ / SSRF test threw unexpected error: \(error)")
         }
 
         print("All SingleFile Saved Pages & PDF/Image Export Swift checks passed")

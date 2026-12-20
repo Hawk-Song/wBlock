@@ -355,6 +355,7 @@
 				Resources/redirects,
 				Resources/rules/csp_strip_rules.json,
 				Resources/scriptlets,
+				Resources/singlefile,
 				"Resources/userscript-injector.js",
 				"Resources/video-sniffer-page.js",
 				"Resources/video-sniffer.js",
@@ -526,6 +527,7 @@
 				Resources/pages,
 				Resources/redirects,
 				Resources/scriptlets,
+				Resources/singlefile,
 			);
 			path = "wBlock Scripts (iOS)";
 			sourceTree = "<group>";

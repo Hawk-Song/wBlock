@@ -53,6 +53,7 @@ struct wBlockApp: App {
                     )
                 )
                 hasCompletedLaunchSetup = true
+                VideoSubsystemIntegration.installDefaultBridges()
                 CloudSyncManager.shared.activateAfterLaunchSetup()
                 let pendingDownloads = VideoDownloadManager.shared.consumePendingExtensionDownloads()
                 SavedPageManager.shared.reloadFromDisk()
@@ -252,6 +253,9 @@ struct wBlockApp: App {
         }
         #endif
         if let videoRequest = VideoDownloadLink.parse(url) {
+            // Drain pending App Group queue first so any cookie-authenticated payload
+            // written by the Safari extension wins before the cookie-free deep link merges.
+            _ = VideoDownloadManager.shared.consumePendingExtensionDownloads()
             VideoDownloadManager.shared.enqueue(videoRequest)
             NotificationCenter.default.post(name: .wBlockOpenDownloadsRequest, object: true)
             return

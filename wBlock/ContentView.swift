@@ -965,7 +965,7 @@ struct ContentView: View {
     }
 
     private var downloadsTabContent: some View {
-        VideoDownloadsView(
+        VideoFeatureTabView(
             downloadManager: VideoDownloadManager.shared,
             savedPageManager: SavedPageManager.shared,
             openQueueToken: downloadsOpenQueueToken,

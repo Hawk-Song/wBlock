@@ -388,6 +388,14 @@
     "message": "Copied",
     "description": "Confirmation text shown briefly after copying a video URL."
   },
+  "popup_video_pip": {
+    "message": "PiP",
+    "description": "Short button label to toggle Picture in Picture for the page video."
+  },
+  "popup_video_pip_aria": {
+    "message": "Picture in Picture",
+    "description": "Accessibility label for the Picture in Picture button."
+  },
   "popup_error_video_download": {
     "message": "Failed to send video to wBlock.",
     "description": "Error shown when handing off a video download to wBlock fails."
@@ -568,5 +576,45 @@
   "context_menu_singlefile_save_image": {
     "message": "Save Page as Image",
     "description": "macOS Safari context menu item to save the current webpage as a full-page image."
+  },
+  "context_menu_singlefile_save_reader": {
+    "message": "Save Article (Reader Mode)",
+    "description": "macOS Safari context menu item to extract and archive the main article using Readability."
+  },
+  "popup_singlefile_save_reader": {
+    "message": "Reader",
+    "description": "Popup button label to archive the current page in clean Readability article mode."
+  },
+  "popup_singlefile_saving_reader": {
+    "message": "Extracting article…",
+    "description": "Popup status shown while extracting the main article with Readability."
+  },
+  "popup_singlefile_not_readable": {
+    "message": "No readable article found on this page.",
+    "description": "Error shown when Readability cannot detect an article on the current page."
+  },
+  "popup_singlefile_opt_singlefilez": {
+    "message": "SingleFileZ ZIP (~30% smaller)",
+    "description": "Toggle label for SingleFileZ self-extracting ZIP HTML archive compression."
+  },
+  "popup_singlefile_opt_remove_unused": {
+    "message": "Remove unused CSS & fonts",
+    "description": "Toggle label for pruning unused CSS rules and font faces via single-file-core."
+  },
+  "popup_singlefile_opt_capture_hooks": {
+    "message": "Deep capture hooks (Shadow DOM)",
+    "description": "Toggle label for document_start MAIN-world capture hooks (Closed Shadow DOM, dynamic fonts)."
+  },
+  "singlefile_status_capturing_reader": {
+    "message": "Extracting article…",
+    "description": "In-page overlay status while archiving in Reader Mode."
+  },
+  "singlefile_status_compressing": {
+    "message": "Compressing SingleFileZ…",
+    "description": "In-page overlay status while packing SingleFileZ self-extracting ZIP archive."
+  },
+  "singlefile_badge_reader": {
+    "message": "Reader",
+    "description": "Badge text in overlay summary for Readability archives."
   }
 }

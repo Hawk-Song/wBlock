@@ -207,6 +207,7 @@
             </div>
             <div class="button-row">
                 <button id="singlefile-save-page" class="btn btn-primary" type="button" data-i18n="popup_singlefile_save_page">Save Page</button>
+                <button id="singlefile-save-reader" class="btn btn-secondary" type="button" data-i18n="popup_singlefile_save_reader">Reader</button>
                 <button id="singlefile-save-selection" class="btn btn-secondary" type="button" data-i18n="popup_singlefile_save_selection">Selection</button>
             </div>
             <div class="button-row singlefile-export-row">
@@ -259,6 +260,27 @@
                         <div id="sf-opt-compress-title" class="label" data-i18n="popup_singlefile_opt_compress">Compress HTML</div>
                         <label class="switch" for="sf-opt-compress">
                             <input id="sf-opt-compress" type="checkbox" checked aria-labelledby="sf-opt-compress-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-singlefilez-title" class="label" data-i18n="popup_singlefile_opt_singlefilez">SingleFileZ ZIP (~30% smaller)</div>
+                        <label class="switch" for="sf-opt-singlefilez">
+                            <input id="sf-opt-singlefilez" type="checkbox" aria-labelledby="sf-opt-singlefilez-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-remove-unused-title" class="label" data-i18n="popup_singlefile_opt_remove_unused">Remove unused CSS &amp; fonts</div>
+                        <label class="switch" for="sf-opt-remove-unused">
+                            <input id="sf-opt-remove-unused" type="checkbox" checked aria-labelledby="sf-opt-remove-unused-title" />
+                            <span class="slider" aria-hidden="true"></span>
+                        </label>
+                    </div>
+                    <div class="toggle-row singlefile-opt-row">
+                        <div id="sf-opt-capture-hooks-title" class="label" data-i18n="popup_singlefile_opt_capture_hooks">Deep capture hooks (Shadow DOM)</div>
+                        <label class="switch" for="sf-opt-capture-hooks">
+                            <input id="sf-opt-capture-hooks" type="checkbox" checked aria-labelledby="sf-opt-capture-hooks-title" />
                             <span class="slider" aria-hidden="true"></span>
                         </label>
                     </div>

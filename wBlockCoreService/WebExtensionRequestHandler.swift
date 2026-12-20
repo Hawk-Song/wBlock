@@ -393,6 +393,9 @@ public enum WebExtensionRequestHandler {
             case "cancelSavedPageUpload":
                 handleCancelSavedPageUpload(message: message!, context: context)
                 return
+            case "fetchSingleFileResource":
+                handleFetchSingleFileResource(message: message!, context: context)
+                return
             case "logExtensionDiagnostic":
                 handleLogExtensionDiagnostic(message: message!, context: context)
                 return
@@ -2571,8 +2574,8 @@ public enum WebExtensionRequestHandler {
         return [
             "ok": true,
             "appScheme": WBlockAppConfiguration.appURLScheme,
-            "enabled": VideoDownloadPreferences.isSnifferEnabled(),
-            "longPressEnabled": VideoDownloadPreferences.isMobileLongPressEnabled(),
+            "enabled": VideoSnifferPreferences.isSnifferEnabled(),
+            "longPressEnabled": VideoSnifferPreferences.isMobileLongPressEnabled(),
             "defaultFolderId": selectedFolderID.uuidString,
             "folders": folderEntries,
         ]
@@ -2584,6 +2587,9 @@ public enum WebExtensionRequestHandler {
         }
         let folderUUID = ((message["folderId"] as? String) ?? (message["folderID"] as? String))
             .flatMap(UUID.init(uuidString:))
+        let explicitKind = (message["streamKind"] as? String).flatMap(MediaStreamKind.init(rawValue:))
+        let preferredLang = (message["preferredAudioLanguage"] as? String)
+            ?? VideoDownloadPreferences.preferredAudioLanguage()
         let request = VideoDownloadRequest(
             title: (message["title"] as? String) ?? "",
             downloadURL: rawURL,
@@ -2594,7 +2600,11 @@ public enum WebExtensionRequestHandler {
             qualityLabel: message["qualityLabel"] as? String ?? (message["quality"] as? String),
             referer: message["referer"] as? String,
             userAgent: message["userAgent"] as? String,
-            folderID: folderUUID
+            cookieHeader: message["cookie"] as? String ?? (message["cookieHeader"] as? String),
+            folderID: folderUUID,
+            subtitleURL: message["subtitleUrl"] as? String,
+            preferredAudioLanguage: preferredLang,
+            streamKind: explicitKind
         )
         return request.normalized()
     }
@@ -2605,13 +2615,13 @@ public enum WebExtensionRequestHandler {
 
     private static func handleSetVideoSnifferEnabled(message: [String: Any?], context: NSExtensionContext) {
         let enabled = message["enabled"] as? Bool ?? true
-        VideoDownloadPreferences.setSnifferEnabled(enabled)
+        VideoSnifferPreferences.setSnifferEnabled(enabled)
         reply(context, videoSnifferStatePayload().mapValues { Optional($0) })
     }
 
     private static func handleSetVideoLongPressEnabled(message: [String: Any?], context: NSExtensionContext) {
         let enabled = message["enabled"] as? Bool ?? false
-        VideoDownloadPreferences.setMobileLongPressEnabled(enabled)
+        VideoSnifferPreferences.setMobileLongPressEnabled(enabled)
         reply(context, videoSnifferStatePayload().mapValues { Optional($0) })
     }
 
@@ -2760,6 +2770,137 @@ public enum WebExtensionRequestHandler {
             SavedPageStorage.cancelUpload(uploadID: uploadID)
         }
         reply(context, ["ok": true])
+    }
+
+    /// Public-host SSRF guard for SingleFile's native anti-hotlink Referer fallback.
+    private static func isPublicSingleFileResourceURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawHost.isEmpty else {
+            return false
+        }
+        let host = rawHost.hasPrefix("[") && rawHost.hasSuffix("]")
+            ? String(rawHost.dropFirst().dropLast())
+            : rawHost
+        if host == "localhost"
+            || host.hasSuffix(".localhost")
+            || host.hasSuffix(".local")
+            || host.hasSuffix(".internal")
+            || host.hasSuffix(".home.arpa") {
+            return false
+        }
+        // Reject IPv4 private / loopback / link-local / CGNAT / unspecified addresses.
+        let ipv4Parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if ipv4Parts.count == 4, ipv4Parts.allSatisfy({ Int($0) != nil }) {
+            let octets = ipv4Parts.compactMap { Int($0) }
+            guard octets.count == 4, octets.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
+            let a = octets[0], b = octets[1]
+            if a == 0 || a == 10 || a == 127 { return false }
+            if a == 169 && b == 254 { return false }
+            if a == 172 && (16...31).contains(b) { return false }
+            if a == 192 && b == 168 { return false }
+            if a == 100 && (64...127).contains(b) { return false }
+            if a >= 224 { return false }
+            return true
+        }
+        // Reject IPv6 loopback / unspecified / unique-local / link-local / IPv4-mapped.
+        if host.contains(":") {
+            if host == "::1" || host == "::" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("::ffff:") {
+                return false
+            }
+        }
+        return true
+    }
+
+    private final class SingleFileResourceRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            if let nextURL = request.url, WebExtensionRequestHandler.isPublicSingleFileResourceURL(nextURL) {
+                completionHandler(request)
+            } else {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    /// Native `URLSession` fallback used by SingleFile when Safari's extension background `fetch`
+    /// hits a Referer anti-hotlink 401/403/404 response (e.g. WeChat, Zhihu, Bilibili, Pixiv CDNs).
+    private static func handleFetchSingleFileResource(message: [String: Any?], context: NSExtensionContext) {
+        guard let rawURL = message["url"] as? String,
+              let url = VideoDownloadURLValidator.validatedHTTPURL(from: rawURL),
+              isPublicSingleFileResourceURL(url) else {
+            reply(context, ["ok": false, "error": "Invalid or disallowed resource URL."])
+            return
+        }
+        let rawReferer = message["referer"] as? String
+        let validReferer = rawReferer.flatMap { VideoDownloadURLValidator.validatedHTTPURL(from: $0)?.absoluteString }
+        let acceptHeader = (message["accept"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedMax = (message["maxBytes"] as? NSNumber)?.intValue ?? (10 * 1024 * 1024)
+        let maxBytes = min(max(1024, requestedMax), 20 * 1024 * 1024)
+
+        Task {
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieAcceptPolicy = .never
+            config.httpShouldSetCookies = false
+            config.httpCookieStorage = nil
+            config.urlCache = nil
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 20
+
+            let guardDelegate = SingleFileResourceRedirectGuard()
+            let session = URLSession(configuration: config, delegate: guardDelegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.httpMethod = "GET"
+            if let validReferer {
+                request.setValue(validReferer, forHTTPHeaderField: "Referer")
+            }
+            if let acceptHeader, !acceptHeader.isEmpty, acceptHeader.count <= 256 {
+                request.setValue(acceptHeader, forHTTPHeaderField: "Accept")
+            } else {
+                request.setValue("*/*", forHTTPHeaderField: "Accept")
+            }
+            request.setValue(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                forHTTPHeaderField: "User-Agent"
+            )
+
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let httpResp = response as? HTTPURLResponse else {
+                    reply(context, ["ok": false, "error": "Non-HTTP response."])
+                    return
+                }
+                guard (200...299).contains(httpResp.statusCode) else {
+                    reply(context, ["ok": false, "status": httpResp.statusCode, "error": "HTTP \(httpResp.statusCode)"])
+                    return
+                }
+                guard data.count <= maxBytes else {
+                    reply(context, ["ok": false, "error": "Resource exceeds size limit."])
+                    return
+                }
+                let finalURL = httpResp.url?.absoluteString ?? url.absoluteString
+                let rawMime = httpResp.value(forHTTPHeaderField: "Content-Type") ?? ""
+                let mimeType = rawMime.split(separator: ";").first.map { String($0).trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+                reply(context, [
+                    "ok": true,
+                    "status": httpResp.statusCode,
+                    "url": finalURL,
+                    "mimeType": mimeType,
+                    "base64": data.base64EncodedString(),
+                    "byteLength": data.count,
+                ])
+            } catch {
+                reply(context, ["ok": false, "error": error.localizedDescription])
+            }
+        }
     }
 
     private static func handleSetNoAutoplayEnabled(message: [String: Any?], context: NSExtensionContext) {
