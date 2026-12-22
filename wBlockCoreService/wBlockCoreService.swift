@@ -174,7 +174,8 @@ private struct StoredTargetSourceRuleProvenance: Codable, Equatable {
     // 25: block sgalinski TYPO3 Cookie Optin (sg_cookie_optin / cookieOptin.js) when AdGuard Cookie Notices is enabled so hiding #SgCookieOptin does not leave pages inert (#1209).
     // 26: block Admiral's rotated truescuba.com CDN, disable uBlock's broad .mp4 media redirect on tubitv.com for Safari native HLS fMP4 playback, and restore Paramount+ Google DAI compatibility rules (#1278).
     // 27: hide Generation-NT's reserved-height GAM ad slots via native Content Blocker CSS so SFSafariViewController leaves no blank gaps (#1281).
-    public static let embeddedCompatibilityRulesVersion = "27"
+    // 28: prevent Heise's Kameleoon anti-flicker stylesheet from holding visibility: hidden across Safari Reader detection when EasyPrivacy blocks kameleoon.eu (#1284).
+    public static let embeddedCompatibilityRulesVersion = "28"
     /// The engine and Safari level outputs are compiled for; see SafariVersionDetection.
     public static var compilerIdentity: String { SafariVersionDetection.compilerIdentity }
     public static var upgradeSignature: String {
@@ -295,6 +296,13 @@ xnxx.*,xvideos.*###content-ad-top-zone
 ! Collapse them with native Content Blocker CSS so SFSafariViewController (no Web Extension GPT shim) leaves no blank gaps.
 generation-nt.com##div.pub
 generation-nt.com##div[id^="gam-"]
+
+! Heise injects a 1s anti-flicker stylesheet (* { visibility: hidden !important }) when
+! Kameleoon consent is stored, waiting for yxsu5ufd2m.kameleoon.eu/engine.js to remove it.
+! When EasyPrivacy blocks kameleoon.eu, the page stays visibility: hidden across page load
+! and Safari Reader detection finds no visible article (#1284).
+heise.de#%#//scriptlet('set-constant', 'kameleoonDisplayPageTimeOut', 'true')
+heise.de##style#kameleoonLoadingStyleSheet:remove()
 
 ! NameMC Ad-Shield/Network N compatibility
 ||html-load.com^$script,domain=namemc.com
@@ -1073,6 +1081,9 @@ web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass
         }
     }
 
+    // SafariServices shares one lazy XPC connection between reloads and
+    // state queries. Enter both APIs on the same actor as SafariHealthMonitor.
+    @MainActor
     private static func contentBlockerIsEnabled(
         identifier: String,
         timeout: TimeInterval = 3
@@ -1477,6 +1488,7 @@ web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass
     /// - Parameters:
     ///   - identifier: Bundle ID of the content blocker extension to reload.
     /// - Returns: A Result indicating success or containing an error if the reload failed.
+    @MainActor
     public static func reloadContentBlocker(
         withIdentifier identifier: String,
         timeout: TimeInterval = reloadCompletionTimeout

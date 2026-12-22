@@ -6,9 +6,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 import wBlockCoreService
 
+struct SiteOverridesLink { let host: String? }
+
 struct SettingsView: View {
     @ObservedObject var filterManager: AppFilterManager
     var onSwitchAppMode: ((AppMode) -> Void)? = nil
+    @Binding var siteOverridesLink: SiteOverridesLink?
     @ObservedObject private var dataManager = ProtobufDataManager.shared
     @ObservedObject private var syncManager = CloudSyncManager.shared
     @ObservedObject private var zapperRuleManager = ZapperRuleManager.shared
@@ -16,10 +19,10 @@ struct SettingsView: View {
     @State private var showAllListsSwitch = UserDefaults.standard.string(forKey: AppMode.storageKey) == AppMode.advanced.rawValue
     @State private var cosmeticFilteringEnabled = CosmeticFilteringPreference.isEnabled()
     @State private var cosmeticIncludesGeneric = CosmeticFilteringPreference.sites().includesGeneric
-    @State private var isCosmeticFilteringExpanded = false
-    @State private var showingDeepLinkedSiteOverrides = false
-    @State private var deepLinkedSiteOverridesHost: String? = nil
     #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var safariSettingsAttempt: UUID?
+    @State private var showSafariSettingsPath = false
     @State private var showsStatusPills = UserDefaults.standard.string(forKey: AppMode.storageKey) == AppMode.advanced.rawValue
     @State private var deferStatusPillsSyncOnModeChange = false
     @State private var isListNearTop = false
@@ -39,7 +42,6 @@ struct SettingsView: View {
     /// Short form of the schedule for the Next Update pill.
     @State private var nextUpdateValue = String(localized: "Waiting")
     @State private var isOverdue = false
-    @StateObject private var scheduleRefreshTimer = ScheduleRefreshTimer()
     #if os(macOS)
     @State private var launchAgentStatusLine = String(localized: "Checking background agent…")
     @State private var launchAgentNeedsApproval = false
@@ -80,13 +82,15 @@ struct SettingsView: View {
         #if os(macOS)
         .environment(\.controlActiveState, .active)
         #endif
-        .task {
-            await updateScheduleLine()
-            guard !Task.isCancelled else { return }
-            await MainActor.run { startTimer() }
+        .task { await updateScheduleLine() }
+        .task(id: refreshSchedule) {
+            guard refreshSchedule else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                await updateScheduleLine(shouldTriggerOverdue: false)
+            }
         }
         .onDisappear {
-            stopTimer()
             #if os(iOS)
             showsStatusPills = (appMode == .advanced)
             deferStatusPillsSyncOnModeChange = false
@@ -143,10 +147,9 @@ struct SettingsView: View {
             switch result {
             case .success:
                 Haptics.play(.success)
-                Task { await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "saved"]) }
+                Task { await ConcurrentLogManager.shared.info(.system, LocalizedStrings.text("Exported settings backup")) }
             case .failure(let error):
-                let failure = error as NSError
-                Task { await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "failed", "domain": failure.domain, "code": String(failure.code)], level: .error) }
+                Task { await ConcurrentLogManager.shared.error(.system, LocalizedStrings.text("Failed to export settings backup"), error: error) }
                 showBackupError("Export failed: %@", comment: "Backup export failure", error: error)
             }
         }
@@ -194,9 +197,6 @@ struct SettingsView: View {
             Task {
                 await update(newValue)
                 await handleAutoUpdateConfigChange()
-                await MainActor.run {
-                    if dataManager.isAutoUpdateScheduleActive { startTimer() } else { stopTimer() }
-                }
             }
         }
     }
@@ -353,7 +353,6 @@ struct SettingsView: View {
             get: { cosmeticFilteringEnabled },
             set: { enabled in
                 cosmeticFilteringEnabled = enabled
-                if !enabled { isCosmeticFilteringExpanded = false }
                 CosmeticFilteringPreference.setEnabled(enabled)
                 filterManager.markNonSelectionChangesPending()
             }
@@ -422,41 +421,53 @@ struct SettingsView: View {
         )
     }
 
+    private var isExternalReloadBusy: Bool {
+        filterManager.isAutoUpdateRunning
+            || (filterManager.isApplyInFlight && !filterManager.isPauseTransitionInFlight)
+    }
+
     private func protectionToggle(
         _ title: LocalizedStringKey, detail: LocalizedStringKey, isOn: Binding<Bool>, disabled: Bool = true
     ) -> some View {
         Toggle(isOn: isOn) { rowLabel(title, detail: Text(detail)) }
-            .disabled(disabled && filterManager.isReloadBusy)
+            .disabled(disabled && isExternalReloadBusy)
     }
 
     @ViewBuilder
     private var protectionSection: some View {
         Section {
-            protectionToggle("wBlock", detail: "Turns every protection component on or off. The Pause button in the toolbar does the same thing.", isOn: masterProtectionBinding)
-        } header: {
-            sectionHeader(.protection)
-        }
-        .settingsAnchor(.protection)
-
-        Section {
-            protectionToggle("Content Filtering", detail: "Blocks ads, trackers, and annoyances with your enabled filter lists.", isOn: componentEnabledBinding(.filters))
-
-            if !filterManager.pausedComponents.contains(.filters) {
-                cosmeticFilteringRow.disabled(filterManager.isReloadBusy)
-                if cosmeticFilteringEnabled && isCosmeticFilteringExpanded {
-                    protectionToggle("Generic Rules", detail: "Hides elements on every site with rules that don't name one. Turning this off keeps site-specific hiding and makes pages lighter.", isOn: cosmeticGenericRulesBinding)
-                }
-            }
-
-            protectionToggle("Userscripts & Userstyles", detail: "Runs your enabled userscripts and userstyles.", isOn: componentEnabledBinding(.userScripts))
-            protectionToggle("Element Zapper", detail: "Applies the rules you made by zapping page elements.", isOn: componentEnabledBinding(.elementZapper))
+            protectionToggle("wBlock", detail: "Turns all protection on or off.", isOn: masterProtectionBinding)
 
             if filterManager.pausedComponents != .all {
+                protectionToggle("Content Filtering", detail: "Blocks ads, trackers, and annoyances with your enabled filter lists.", isOn: componentEnabledBinding(.filters))
+
+                if !filterManager.pausedComponents.contains(.filters) {
+                    protectionToggle("Cosmetic Filtering", detail: "Hides ad placeholders and other page elements using CSS rules from your filter lists.", isOn: cosmeticFilteringBinding)
+                    if cosmeticFilteringEnabled {
+                        protectionToggle("Generic Rules", detail: "Hides elements on every site with rules that don't name one. Turning this off keeps site-specific hiding and makes pages lighter.", isOn: cosmeticGenericRulesBinding)
+                    }
+                }
+
+                protectionToggle("Userscripts & Userstyles", detail: "Runs your enabled userscripts and userstyles.", isOn: componentEnabledBinding(.userScripts))
+                protectionToggle("Element Zapper", detail: "Applies the rules you made by zapping page elements.", isOn: componentEnabledBinding(.elementZapper))
                 protectionToggle("Block Autoplay", detail: "Blocks video and audio from starting automatically until you interact with the page. Off uses Safari's default behavior.", isOn: blockAutoplayBinding, disabled: false)
             }
+        } header: {
+            HStack(spacing: 6) {
+                sectionHeader(.protection)
+                if filterManager.isPauseTransitionInFlight {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
         } footer: {
-            Text("These defaults apply to every website. To make an exception for one site, open it in Safari and use the wBlock button.")
+            Text(
+                filterManager.pausedComponents == .all
+                    ? "Protection is paused on every website."
+                    : "These defaults apply to every website. To make an exception for one site, open it in Safari and use the wBlock button."
+            )
         }
+        .settingsAnchor(.protection)
     }
 
     private func expandableToggleRow<Label: View>(
@@ -487,15 +498,6 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .noFocusRingCompat()
-        }
-    }
-
-    private var cosmeticFilteringRow: some View {
-        expandableToggleRow(isOn: cosmeticFilteringBinding, isExpanded: $isCosmeticFilteringExpanded, canExpand: cosmeticFilteringEnabled) {
-            rowLabel(
-                "Cosmetic Filtering",
-                detail: Text("Hides ad placeholders and other page elements using CSS rules from your filter lists.")
-            )
         }
     }
 
@@ -596,14 +598,63 @@ struct SettingsView: View {
         Text(String.localizedStringWithFormat(NSLocalizedString("Next update: %@", comment: "Auto-update schedule"), nextScheduleLine))
     }
 
+    #if os(iOS)
+    private var safariSettingsPath: Text {
+        if #available(iOS 18, *) { return Text("Settings → Apps → Safari → Extensions") }
+        return Text("Settings → Safari → Extensions")
+    }
+
+    private func requestSafariSettings() {
+        let attempt = UUID()
+        safariSettingsAttempt = attempt
+        SafariExtensionSetupSupport.openExtensionSettings {
+            guard safariSettingsAttempt == attempt else { return }
+            safariSettingsAttempt = nil
+            showSafariSettingsPath = true
+        }
+    }
+    #endif
+
     private var openSafariSettingsButton: some View {
         Button {
-            SafariExtensionSetupSupport.openScriptsExtensionSettings()
+            #if os(iOS)
+            requestSafariSettings()
+            #else
+            SafariExtensionSetupSupport.openExtensionSettings()
+            #endif
         } label: {
+            #if os(iOS)
+            Label {
+                rowLabel("Open Safari Extension Settings", detail: safariSettingsPath)
+            } icon: {
+                Image(systemName: "gear")
+            }
+            #else
             SettingsRowLabel("Open Safari Extension Settings", systemImage: "gear", accessory: .app)
+            #endif
         }
         #if os(macOS)
         .buttonStyle(.plain)
+        #else
+        .onChangeCompat(of: scenePhase) { phase in
+            if phase != .active { safariSettingsAttempt = nil }
+        }
+        .task(id: safariSettingsAttempt) {
+            // Settings can report success without switching apps on a repeat tap.
+            guard let attempt = safariSettingsAttempt else { return }
+            do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+            guard safariSettingsAttempt == attempt, scenePhase == .active else { return }
+            safariSettingsAttempt = nil
+            showSafariSettingsPath = true
+        }
+        .alert("Open Safari Extension Settings", isPresented: $showSafariSettingsPath) {
+            if #available(iOS 26.2, *) {
+                Button("Try Again") { requestSafariSettings() }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            safariSettingsPath
+        }
         #endif
     }
 
@@ -892,20 +943,9 @@ struct SettingsView: View {
         detail: LocalizedStringKey,
         isOn: Binding<Bool>
     ) -> some View {
+        // Changing what syncs mid-cycle would change what that cycle merges (#936).
         Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                // Changing what syncs mid-cycle would change what that cycle merges (#936).
-                if syncManager.isSyncing {
-                    Text("Available when the current sync finishes.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            rowLabel(title, detail: Text(detail))
         }
         .disabled(syncManager.isSyncing)
     }
@@ -1089,6 +1129,7 @@ struct SettingsView: View {
                     showingRestartConfirmation = true
                 }
                 .buttonStyle(.bordered)
+                .foregroundStyle(.red)
                 .disabled(isRestarting)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] }
             } label: {
@@ -1096,6 +1137,7 @@ struct SettingsView: View {
                     "Restart Onboarding",
                     detail: Text("This will remove all filters, userscripts, and preferences, then relaunch the onboarding flow.")
                 )
+                .foregroundStyle(.red)
             }
             #else
             Button(role: .destructive) {
@@ -1151,16 +1193,17 @@ struct SettingsView: View {
                 .onChangeCompat(of: dataManager.hasCompletedOnboarding) { _, completed in
                     syncCosmeticFilteringState()
                     if !completed {
-                        isCosmeticFilteringExpanded = false
+                        nextScheduleLine = String(localized: "Waiting")
+                        nextUpdateValue = String(localized: "Waiting")
+                        isOverdue = false
                     }
                 }
-                .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSiteOverridesRequest)) { note in
-                    deepLinkedSiteOverridesHost = note.object as? String
-                    showingDeepLinkedSiteOverrides = true
-                }
                 .modifier(SiteOverridesDeepLinkModifier(
-                    isPresented: $showingDeepLinkedSiteOverrides,
-                    host: deepLinkedSiteOverridesHost,
+                    isPresented: Binding(
+                        get: { siteOverridesLink != nil },
+                        set: { if !$0 { siteOverridesLink = nil } }
+                    ),
+                    host: siteOverridesLink?.host,
                     filterManager: filterManager
                 ))
                 .onChangeCompat(of: appMode) { _, newMode in
@@ -1304,7 +1347,7 @@ extension SettingsView {
                     try BackupManager.exportData(backup: backup)
                 }.value
             } catch {
-                await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "creation-failed"], level: .error)
+                await ConcurrentLogManager.shared.error(.system, LocalizedStrings.text("Failed to export settings backup"), error: error)
                 showBackupError("Export failed: %@", comment: "Backup export failure", error: error)
                 return
             }
@@ -1317,15 +1360,13 @@ extension SettingsView {
             panel.nameFieldStringValue = exportFilename()
             panel.beginSheetModal(for: window) { response in
                 guard response == .OK, let url = panel.url else {
-                    Task { await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "cancelled"]) }
                     return
                 }
                 do {
                     try url.withSecurityScopedAccess { try data.write(to: $0, options: .atomic) }
-                    Task { await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "saved", "bytes": String(data.count)]) }
+                    Task { await ConcurrentLogManager.shared.info(.system, LocalizedStrings.text("Exported settings backup"), metadata: ["bytes": String(data.count)]) }
                 } catch {
-                    let failure = error as NSError
-                    Task { await ConcurrentLogManager.shared.operation("settings-export", fields: ["result": "failed", "domain": failure.domain, "code": String(failure.code)], level: .error) }
+                    Task { await ConcurrentLogManager.shared.error(.system, LocalizedStrings.text("Failed to export settings backup"), error: error) }
                     showBackupError("Export failed: %@", comment: "Backup export failure", error: error)
                 }
             }
@@ -1380,7 +1421,6 @@ extension SettingsView {
         guard !isRestarting else { return }
         isRestarting = true
         showingRestartConfirmation = false
-        stopTimer()
 
         Task {
             defer {
@@ -1389,20 +1429,15 @@ extension SettingsView {
             await filterManager.completeResetForOnboarding()
             await MainActor.run {
                 syncCosmeticFilteringState()
-                isCosmeticFilteringExpanded = false
                 nextScheduleLine = String(localized: "Waiting")
                 nextUpdateValue = String(localized: "Waiting")
             }
-            await updateScheduleLine()
         }
     }
 
     private func syncCosmeticFilteringState() {
         cosmeticFilteringEnabled = CosmeticFilteringPreference.isEnabled()
         cosmeticIncludesGeneric = CosmeticFilteringPreference.sites().includesGeneric
-        if !cosmeticFilteringEnabled {
-            isCosmeticFilteringExpanded = false
-        }
     }
 
     private static func nearestPreset(to hours: Double) -> Double {
@@ -1606,6 +1641,7 @@ extension SettingsView {
         #endif
 
         let status = isAutoUpdateScheduleActive ? await SharedAutoUpdateManager.shared.nextScheduleStatus() : nil
+        guard !Task.isCancelled, !isRestarting, dataManager.hasCompletedOnboarding else { return }
         let scheduleDescription = status.map {
             formatSchedule(scheduledAt: $0.scheduledAt, remaining: $0.remaining, isOverdue: $0.isOverdue, isRunning: $0.isRunning)
         } ?? String(localized: "Disabled")
@@ -1628,44 +1664,8 @@ extension SettingsView {
         }
     }
 
-    @MainActor
-    private func startTimer() {
-        guard isAutoUpdateScheduleActive else { scheduleRefreshTimer.stop(); return }
-        scheduleRefreshTimer.start(interval: 30) { await updateScheduleLine(shouldTriggerOverdue: false) }
-    }
-
-    @MainActor
-    private func stopTimer() { scheduleRefreshTimer.stop() }
-}
-
-/// Owns the settings schedule-refresh timer so it can be invalidated without
-/// relying on a SwiftUI value-type method capture staying alive.
-@MainActor
-private final class ScheduleRefreshTimer: ObservableObject {
-    private var timer: Timer?
-    private var onTick: (@MainActor () async -> Void)?
-
-    func start(interval: TimeInterval, onTick: @escaping @MainActor () async -> Void) {
-        stop()
-        self.onTick = onTick
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, let onTick = self.onTick else { return }
-                await onTick()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        onTick = nil
-    }
-
-    deinit {
-        timer?.invalidate()
+    private var refreshSchedule: Bool {
+        dataManager.hasCompletedOnboarding && !isRestarting && isAutoUpdateScheduleActive
     }
 }
 
@@ -1873,5 +1873,3 @@ private final class MacURLMenuTarget: NSObject {
     }
 }
 #endif
-
-

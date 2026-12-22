@@ -461,17 +461,20 @@
     const next = { rules: normalizeZapperRulesList(record.rules), meta: normalizeZapperMeta(record.meta) };
     await withIDBStore(ZAPPER_STATE_DB_NAME, ZAPPER_STATE_STORE, "readwrite", s => s.put(next, host), m => m.set(host, next)).catch(() => {});
   };
-  const settleZapperEdit = async (host, request, response) => {
+  const sameZapperSet = (a, b) => a.length === b.length && a.every(item => b.includes(item));
+  const settleZapperEdit = async (host, request, response, expectedEditAt = undefined) => {
     if (!host || !response || response.ok !== true || !Array.isArray(response.rules)) return;
     const normalized = normalizeZapperRulesList(response.rules);
-    const { meta } = await readZapperSiteRecord(host);
+    const { rules: localRules, meta } = await readZapperSiteRecord(host);
     const sentDelta = Array.isArray(request?.added) || Array.isArray(request?.removed)
       ? { added: normalizeZapperRulesList(request.added), removed: normalizeZapperRulesList(request.removed) }
       : null;
     const current = pendingZapperDeltaOf(meta);
-    const settled = !sentDelta || (current !== null && JSON.stringify([current.added, current.removed]) === JSON.stringify([sentDelta.added, sentDelta.removed]));
+    const settled = !meta.pendingSync || (sentDelta
+      ? (current !== null && sameZapperSet(current.added, sentDelta.added) && sameZapperSet(current.removed, sentDelta.removed))
+      : (typeof expectedEditAt === "number" && meta.lastLocalEditAt === expectedEditAt));
     await writeZapperSiteRecord(host, {
-      rules: normalized,
+      rules: settled ? normalized : localRules,
       meta: { ...meta, ...(settled ? { pendingSync: false, pendingAdded: [], pendingRemoved: [] } : {}), lastSyncAt: Date.now() }
     });
   };
@@ -1209,7 +1212,8 @@
   const REDIRECT_GUARD_SCRIPT_ID = "wblock-redirect-guard";
   const REDIRECT_GUARD_DEFAULT_MATCHES = ["http://*/*", "https://*/*"];
   const REDIRECT_GUARD_DEFAULT_EXCLUDES = [
-    "*://search.brave.com/go/*", "*://www.bing.com/ck/a*", "*://duckduckgo.com/l/*", "*://*.duckduckgo.com/l/*"
+    "*://search.brave.com/go/*", "*://www.bing.com/ck/a*", "*://duckduckgo.com/l/*", "*://*.duckduckgo.com/l/*",
+    "*://youtube.com/redirect*", "*://*.youtube.com/redirect*"
   ];
   const ZAPPER_HAS_RULES_CACHE_KEY = "wblock.zapperHasRules.v1";
   const ZAPPER_MAX_EXPLICIT_HOSTS = 128;
@@ -2017,53 +2021,58 @@
         return { ok: false, error: `Invalid popup sender ${JSON.stringify(shape)}` };
       }
       if (!nativeRequest || !POPUP_ALLOWED_ACTIONS.has(nativeRequest.action)) return { ok: false, error: "Invalid popup native request" };
+      const na = nativeRequest.action;
+      const expectedZapperEditAt = na === "syncZapperRules" && nativeRequest.hostname
+        ? (await readZapperSiteRecord(nativeRequest.hostname)).meta.lastLocalEditAt
+        : undefined;
+      let response = null;
+      let sendError = null;
       try {
-        const response = await sendPriorityNativeMessage(nativeRequest);
-        const na = nativeRequest.action;
-        if (/^setNoAutoplay/.test(na) || na === "setAllSiteComponentsDisabled") await syncNoAutoplayScripts(true);
-        if (na === "setVideoSnifferEnabled" || na === "setVideoLongPressEnabled") {
-          if (response && typeof response.longPressEnabled === "boolean") {
-            videoLongPressEnabledState = response.longPressEnabled;
-          }
-          await syncVideoSnifferScripts(true, Promise.resolve({ response, fromStartup: false }));
-        }
-        if (["setSiteDisabledState", "setSiteFilterDisabledState", "setAllSiteComponentsDisabled"].includes(na)) {
-          await clearWarmScriptlets();
-          await clearWarmProcedural();
-        }
-        if (na === "setSiteCosmeticFilteringState") {
-          configurationGeneration += 1;
-          cache.clear();
-          dynamicMutationEpoch += 1;
-          forgetRecentNativeState();
-          pendingConfigurationRequests.clear();
-          await clearPersistedConfigCache();
-          await clearWarmProcedural();
-        }
-        if (na === "syncZapperRules" && response?.ok === true && nativeRequest.hostname) {
-          const scope = normalizeZapperScope(nativeRequest.hostname);
-          if (scope) pendingZapperHosts.delete(scope);
-          await settleZapperEdit(nativeRequest.hostname, nativeRequest, response);
-        }
-        updateCachedAppScheme(response);
-        const pauseReply = na === "getPopupState" ? response?.pauseState : response;
-        if (na === "pauseBlocking" || na === "resumeBlocking" || pauseReply?.paused === true
-          || pauseReply?.userScriptsPaused === true || pauseReply?.elementZapperPaused === true) {
-          sawPausedBlocking = true;
-        }
-        const resumeCompleted = sawPausedBlocking
-          && ["getResumeRequestStatus", "getBlockingPausedState", "getPopupState"].includes(na)
-          && pauseReply?.paused === false;
-        if (resumeCompleted) sawPausedBlocking = false;
-        if (na === "getPopupState") void scheduleInstallRemoveParamDNRRules(true);
-        if (resumeCompleted || ["syncZapperRules", "setSiteZapperDisabled", "pauseBlocking", "resumeBlocking",
-          "setAllSiteComponentsDisabled", "setSiteDisabledState", "setUserScriptsSiteDisabled", "setUserScriptSiteDisabledState"].includes(na)) {
-          await syncDynamicContentScripts(true);
-        }
-        return { ok: true, response };
+        response = await sendPriorityNativeMessage(nativeRequest);
       } catch (error) {
-        return { ok: false, error: errMsg(error) };
+        sendError = error;
       }
+      // Run cache/warm/script invalidation even after a native timeout because the write may already have committed.
+      if (/^setNoAutoplay/.test(na) || na === "setAllSiteComponentsDisabled") await syncNoAutoplayScripts(true);
+      if (na === "setVideoSnifferEnabled" || na === "setVideoLongPressEnabled") {
+        if (response && typeof response.longPressEnabled === "boolean") {
+          videoLongPressEnabledState = response.longPressEnabled;
+        }
+        await syncVideoSnifferScripts(true, response ? Promise.resolve({ response, fromStartup: false }) : null);
+      }
+      if (["setSiteDisabledState", "setSiteFilterDisabledState", "setAllSiteComponentsDisabled"].includes(na)) {
+        await clearWarmScriptlets();
+        await clearWarmProcedural();
+      }
+      if (na === "setSiteCosmeticFilteringState") {
+        configurationGeneration += 1;
+        cache.clear();
+        dynamicMutationEpoch += 1;
+        forgetRecentNativeState();
+        pendingConfigurationRequests.clear();
+        await clearPersistedConfigCache();
+        await clearWarmProcedural();
+      }
+      if (na === "syncZapperRules" && response?.ok === true && nativeRequest.hostname) {
+        const scope = normalizeZapperScope(nativeRequest.hostname);
+        if (scope) pendingZapperHosts.delete(scope);
+        await settleZapperEdit(nativeRequest.hostname, nativeRequest, response, expectedZapperEditAt).catch(() => {});
+      }
+      if (response) updateCachedAppScheme(response);
+      const pauseReply = na === "getPopupState" ? response?.pauseState : response;
+      if (na === "pauseBlocking" || na === "resumeBlocking" || pauseReply?.paused === true
+        || pauseReply?.userScriptsPaused === true || pauseReply?.elementZapperPaused === true) {
+        sawPausedBlocking = true;
+      }
+      const resumeCompleted = sawPausedBlocking
+        && ["getResumeRequestStatus", "getBlockingPausedState", "getPopupState"].includes(na)
+        && pauseReply?.paused === false;
+      if (resumeCompleted) sawPausedBlocking = false;
+      if (resumeCompleted || ["syncZapperRules", "setSiteZapperDisabled", "pauseBlocking", "resumeBlocking",
+        "setAllSiteComponentsDisabled", "setSiteDisabledState", "setUserScriptsSiteDisabled", "setUserScriptSiteDisabledState"].includes(na)) {
+        await syncDynamicContentScripts(true);
+      }
+      return sendError ? { ok: false, error: errMsg(sendError) } : { ok: true, response };
     }
     if (FRAME_ACTIONS.has(action)) {
       if (!sender || !Number.isSafeInteger(sender.frameId) || sender.frameId < 0 || typeof sender.url !== "string" || !/^https?:\/\//.test(sender.url)) {
@@ -2163,9 +2172,10 @@
       const pending = editDelta && !(existing.meta.pendingSync && existing.meta.pendingAdded === null)
         ? mergeZapperDelta(pendingZapperDeltaOf(existing.meta) || { added: [], removed: [] }, editDelta)
         : null;
+      const editAt = Math.max(Date.now(), existing.meta.lastLocalEditAt + 1);
       await writeZapperSiteRecord(hostname, {
         rules,
-        meta: { ...existing.meta, pendingSync: true, pendingAdded: pending ? pending.added : null, pendingRemoved: pending ? pending.removed : [], lastLocalEditAt: Date.now() }
+        meta: { ...existing.meta, pendingSync: true, pendingAdded: pending ? pending.added : null, pendingRemoved: pending ? pending.removed : [], lastLocalEditAt: editAt }
       });
       const nativeReq = { action: "syncZapperRules", hostname, rules, ...(pending ? { added: pending.added, removed: pending.removed } : (editDelta ? { added, removed } : {})) };
       const markPendingScope = () => { if (scope && (rules.length > 0 || (added && added.length > 0))) pendingZapperHosts.add(scope); };
@@ -2173,7 +2183,7 @@
         const response = await sendQueuedNativeMessage(nativeReq);
         if (response?.ok === true && Array.isArray(response.rules)) {
           if (scope) pendingZapperHosts.delete(scope);
-          await settleZapperEdit(hostname, nativeReq, response);
+          await settleZapperEdit(hostname, nativeReq, response, editAt);
         } else {
           markPendingScope();
         }
@@ -2202,18 +2212,25 @@
             const syncReq = { action: "syncZapperRules", hostname, rules: local.rules, ...(pendingDelta ? { added: pendingDelta.added, removed: pendingDelta.removed } : {}) };
             const synced = await sendQueuedNativeMessage(syncReq).catch(() => null);
             if (synced?.ok === true && Array.isArray(synced.rules)) {
-              await settleZapperEdit(hostname, syncReq, synced);
+              await settleZapperEdit(hostname, syncReq, synced, local.meta.lastLocalEditAt);
               const updated = await readZapperSiteRecord(hostname);
               await writeZapperSiteRecord(hostname, { rules: updated.rules, meta: { ...updated.meta, disabled } });
               return { ...response, rules: synced.rules, disabled };
             }
             return { ...response, rules: local.rules, disabled };
           }
+          const latest = await readZapperSiteRecord(hostname);
+          const concurrentEdit = latest.meta.pendingSync && latest.meta.lastLocalEditAt !== local.meta.lastLocalEditAt;
           await writeZapperSiteRecord(hostname, {
-            rules: nativeRules,
-            meta: { ...local.meta, pendingSync: false, pendingAdded: [], pendingRemoved: [], lastSyncAt: Date.now(), disabled }
+            rules: concurrentEdit ? latest.rules : nativeRules,
+            meta: {
+              ...latest.meta,
+              ...(concurrentEdit ? {} : { pendingSync: false, pendingAdded: [], pendingRemoved: [] }),
+              lastSyncAt: Date.now(),
+              disabled
+            }
           });
-          return response;
+          return concurrentEdit ? { ...response, rules: latest.rules, disabled } : response;
         }
         return local.hasRecord ? localReply() : { ok: false, error: response?.error || "Zapper fetch failed" };
       } catch (error) {
@@ -3106,20 +3123,30 @@
     if (action === "wblock:restoreFrameStyles") {
       return isCloudflareChallengeURL(sender?.url) ? { restored: false, state: "inactive" } : restoreFrameStyles(sender);
     }
-    if (action === "wblock:injectScriptlets") {
+    if (action === "wblock:injectScriptlets" || action === "wblock:injectProcedural") {
+      const isScriptlets = action === "wblock:injectScriptlets";
+      const items = isScriptlets ? message.scriptlets : message.procedural;
       const tabId = sender.tab?.id;
-      if (!tabId || !Array.isArray(message.scriptlets) || isCloudflareChallengeURL(sender.url)) return { injected: false };
-      const cachedConfig = cache.get(cacheKey(sender.url)) || (hostKey(sender.url) && cache.get(hostKey(sender.url)));
+      if (!tabId || !Number.isSafeInteger(sender.frameId) || sender.frameId < 0
+        || !Array.isArray(items) || isCloudflareChallengeURL(sender.url)) return { injected: false };
+      const state = await requestBlockingState(hostOf(sender.tab?.url || sender.url)).catch(() => null);
+      if (typeof state?.disabled !== "boolean" || typeof state.paused !== "boolean") {
+        return isScriptlets ? { injected: false, failedScriptlets: items } : { injected: false };
+      }
+      if (state.disabled || state.paused) {
+        return isScriptlets ? { injected: false, failedScriptlets: [] } : { injected: false };
+      }
+      if (!isScriptlets) {
+        return { injected: await applyProcedural({ tabId, frameIds: [sender.frameId] }, items, httpOrigin(sender.url)) };
+      }
+      const topUrl = sender.frameId === 0 ? undefined : sender.tab?.url;
+      const exact = cacheKey(sender.url, topUrl);
+      const cachedConfig = cache.get(exact) || (hostKey(sender.url, topUrl) && cache.get(hostKey(sender.url, topUrl)));
       const failedScriptlets = await runScriptlets(
-        { tabId, frameIds: [sender.frameId ?? 0] }, message.scriptlets, sender.url,
+        { tabId, frameIds: [sender.frameId] }, items, sender.url,
         cachedConfig?.scriptlets_host_wide === true, sender.tab?.incognito === true
       );
       return { injected: failedScriptlets.length === 0, failedScriptlets };
-    }
-    if (action === "wblock:injectProcedural") {
-      const tabId = sender.tab?.id;
-      if (!tabId || !Array.isArray(message.procedural) || isCloudflareChallengeURL(sender.url)) return { injected: false };
-      return { injected: await applyProcedural({ tabId, frameIds: [sender.frameId ?? 0] }, message.procedural, httpOrigin(sender.url)) };
     }
     if (action === "validateUserScriptExecutions") {
       if (!consumeFrameNativeTurn(sender.tab?.id ?? 0)) return { ok: false, error: "Native frame request rate limited" };
@@ -3451,7 +3478,7 @@
   });
   const maybeStageFilterUpdates = createMaintenancePing("maybeStageFilterUpdates", "Filter staging ping");
   const contentScriptSeenByTab = new Set();
-  const checkingShutOutTabs = new Set();
+  const checkingShutOutTabs = new Map();
   const replacementTabs = new Set();
   const refusedOrigins = new Set();
   const replaceShutOutTab = async tab => {
@@ -3459,19 +3486,31 @@
       || contentScriptSeenByTab.has(tab.id) || isCloudflareChallengeURL(tab.url) || checkingShutOutTabs.has(tab.id)) return;
     const origin = new URL(tab.url).origin;
     if (refusedOrigins.has(origin)) return;
-    checkingShutOutTabs.add(tab.id);
+    // Removal or a new navigation invalidates this particular probe, even if
+    // Safari reuses the tab ID before the outstanding API calls finish.
+    const probeToken = {};
+    checkingShutOutTabs.set(tab.id, probeToken);
+    const current = () => checkingShutOutTabs.get(tab.id) === probeToken;
     try {
       const probe = await browser.tabs.sendMessage(tab.id, { type: "wblock:pageSupportProbe" }, { frameId: 0 }).catch(() => null);
       if (probe?.ok) return;
       const allowed = await browser.permissions.contains({ origins: [origin + "/*"] }).catch(() => false);
       const refused = await browser.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }).then(() => false, () => true);
-      if (!allowed || !refused) return;
+      if (!allowed || !refused || !current() || !browser.tabs.get) return;
+      // Safari also rejects injection when a tab was closed while loading.
+      const live = await browser.tabs.get(tab.id).catch(() => null);
+      if (!current() || live?.id !== tab.id || live.url !== tab.url || live.status === "loading"
+        || live.pendingUrl || contentScriptSeenByTab.has(tab.id)) return;
       if (replacementTabs.has(tab.id)) { refusedOrigins.add(origin); return; }
-      const replacement = await browser.tabs.create({ url: tab.url, index: tab.index + 1, active: tab.active, windowId: tab.windowId });
+      const replacement = await browser.tabs.create({ url: live.url, index: live.index + 1, active: live.active, windowId: live.windowId });
+      if (!current()) {
+        await browser.tabs.remove(replacement.id).catch(() => {});
+        return;
+      }
       replacementTabs.add(replacement.id);
       await browser.tabs.remove(tab.id);
     } finally {
-      checkingShutOutTabs.delete(tab.id);
+      if (current()) checkingShutOutTabs.delete(tab.id);
     }
   };
   // Default search-engine address-bar redirects run via tabs.update instead of DNR.
@@ -3536,7 +3575,7 @@
           void maybeRedirectSearchTab(tabId, changeInfo.url);
           realPageNativeRequestStarted = true;
           void scheduleInstallRemoveParamDNRRules(false);
-          if (changeInfo.url.length <= CACHE_KEY_MAX_LENGTH && consumeFrameNativeTurn(tabId, { background: true })) {
+          if (!isCloudflareChallengeURL(changeInfo.url) && changeInfo.url.length <= CACHE_KEY_MAX_LENGTH && consumeFrameNativeTurn(tabId, { background: true })) {
             void getConfiguration(frameLookupMessage({ url: changeInfo.url, frameId: 0 }, false), changeInfo.url, undefined).catch(() => {});
           }
         }
@@ -3544,6 +3583,7 @@
       }
       if (!tab) return;
       if (changeInfo && (changeInfo.status === "loading" || typeof changeInfo.url === "string")) {
+        checkingShutOutTabs.delete(tabId);
         menuCommandsByTab.delete(tab.id);
         actionUiStateByTab.delete(tab.id);
         contentScriptSeenByTab.delete(tab.id);
@@ -3577,7 +3617,7 @@
       bindBackgroundTabPopup(tab);
     });
     browser.tabs.onRemoved?.addListener(tabId => {
-      for (const store of [popupCandidates, replacementTabs, supportStateByTab, actionUiStateByTab,
+      for (const store of [popupCandidates, checkingShutOutTabs, replacementTabs, supportStateByTab, actionUiStateByTab,
         actionSyncGenerationByTab, popupPathByTab, contentScriptSeenByTab, menuCommandsByTab, frameNativeTurnsByTab,
         tabSniffedVideos, tabSingleFileProgress]) {
         store.delete(tabId);

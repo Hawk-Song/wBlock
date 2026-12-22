@@ -100,6 +100,7 @@ struct ContentView: View {
     @State private var pendingSavedPageNavigation: SavedPageNavigationRequest?
     @State private var downloadsSearchRequest = 0
     @State private var activeVideoDownloadCount = VideoDownloadManager.shared.activeQueueCount
+    @State private var siteOverridesLink: SiteOverridesLink?
     @State private var filtersScrollToTopToken = 0
     @State private var showingLogs = false
     @State private var layoutTransitionTask: Task<Void, Never>?
@@ -206,7 +207,7 @@ struct ContentView: View {
 
     private func handleHealthAction(_ action: SafariHealthStatus.Action) {
         switch action {
-        case .openSafariSettings: SafariExtensionSetupSupport.openScriptsExtensionSettings()
+        case .openSafariSettings: SafariExtensionSetupSupport.openExtensionSettings()
         case .resume: Task { await filterManager.setBlockingPaused(false) }
         case .reviewRuleLimit: showingCapacityPopover = true
         case .tryAgain:
@@ -351,7 +352,10 @@ struct ContentView: View {
                 if appMode == .advanced && selectedTab == 0 { showOnlyEnabledLists.toggle() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .wBlockShowLogsRequest)) { _ in showingLogs = true }
-            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSiteOverridesRequest)) { _ in selectedTab = 2 }
+            .onReceive(NotificationCenter.default.publisher(for: .wBlockOpenSiteOverridesRequest)) { note in
+                siteOverridesLink = SiteOverridesLink(host: note.object as? String)
+                selectedTab = 2
+            }
             .onReceive(dataManager.isForeignFiltersExpandedChanges) { if isForeignFiltersExpanded != $0 { isForeignFiltersExpanded = $0 } }
             .onReceive(dataManager.filterLastModifiedChanges) { if filterLastModified != $0 { filterLastModified = $0 } }
             .onChangeCompat(of: isForeignFiltersExpanded) { _, newValue in
@@ -835,7 +839,8 @@ struct ContentView: View {
     private var settingsView: some View {
         SettingsView(
             filterManager: filterManager,
-            onSwitchAppMode: { switchAppMode(to: $0, fromToggle: true) }
+            onSwitchAppMode: { switchAppMode(to: $0, fromToggle: true) },
+            siteOverridesLink: $siteOverridesLink
         )
     }
 
@@ -850,7 +855,7 @@ struct ContentView: View {
                 SafariHealthCompactBanner(
                     status: healthStatus,
                     onTapDetail: { showingHealthDetail = true },
-                    onOpenSettings: { SafariExtensionSetupSupport.openScriptsExtensionSettings() }
+                    onOpenSettings: { SafariExtensionSetupSupport.openExtensionSettings() }
                 )
             }
         }

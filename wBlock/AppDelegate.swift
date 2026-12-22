@@ -495,6 +495,19 @@ extension AppDelegate: NSApplicationDelegate {
 
 #if os(iOS)
 extension AppDelegate: UIApplicationDelegate {
+    func application(
+        _ application: UIApplication, configurationForConnecting session: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = session.configuration
+        guard session.role == .windowApplication else { return configuration }
+        if let shortcut = options.shortcutItem {
+            HomeScreenActions.shared.pending = HomeScreenActions.Action(rawValue: shortcut.type)
+        }
+        configuration.delegateClass = ShortcutSceneDelegate.self
+        return configuration
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Back app-group file locks with a real UIApplication background task on iOS
         // so RunningBoard does not suspend the app while an App Group flock is held (0xdead10cc).
@@ -621,7 +634,6 @@ extension AppDelegate: UIApplicationDelegate {
         await data.waitUntilLoaded()
         guard data.isAutoUpdateScheduleActive else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: request.identifier)
-            Task { await ConcurrentLogManager.shared.operation("background-cancel", fields: ["task": request.identifier, "reason": "auto-update-disabled"]) }
             return
         }
         let now = Date()
@@ -637,9 +649,6 @@ extension AppDelegate: UIApplicationDelegate {
         }
         let delaySeconds = dueDate.timeIntervalSince(now)
         request.earliestBeginDate = dueDate
-        let scheduleFields = ["task": request.identifier, "dueUnix": String(dueDate.timeIntervalSince1970),
-                              "delaySeconds": String(max(0, delaySeconds)), "intervalHours": String(configuredAutoUpdateIntervalHours())]
-        Task { await ConcurrentLogManager.shared.operation("background-schedule", fields: scheduleFields) }
         do {
             // Submitting the same identifier replaces the pending request.
             // Cancelling first would lose it if submission failed.
@@ -652,7 +661,6 @@ extension AppDelegate: UIApplicationDelegate {
             #else
             try BGTaskScheduler.shared.submit(request)
             #endif
-            Task { await ConcurrentLogManager.shared.operation("background-submit", fields: ["task": request.identifier, "result": "submitted"]) }
             if kind == .processing {
                 os_log("Background processing task scheduled successfully (delay: %.1f hrs)", type: .info, delaySeconds / 3600)
             } else {
@@ -664,7 +672,14 @@ extension AppDelegate: UIApplicationDelegate {
             )
         } catch let error as NSError {
             let details = taskScheduleFailureDetails(for: error)
-            Task { await ConcurrentLogManager.shared.operation("background-submit", fields: ["task": request.identifier, "result": "failed", "domain": error.domain, "code": String(error.code)], level: .error) }
+            Task {
+                await ConcurrentLogManager.shared.error(
+                    .autoUpdate,
+                    LocalizedStrings.text("Failed to schedule background update"),
+                    error: error,
+                    metadata: ["task": request.identifier]
+                )
+            }
             os_log("Failed to schedule %{public}@: %{public}@", type: .error, request.identifier, details.message)
             await ProtobufDataManager.shared.recordAutoUpdateTaskScheduleAttempt(
                 kind,

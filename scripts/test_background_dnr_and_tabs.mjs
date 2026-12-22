@@ -701,17 +701,42 @@ for (const [label, filePath] of BACKGROUND_FILES) {
   for (const [label, filePath] of BACKGROUND_FILES) {
     const source = readFileSync(filePath, "utf8");
     const loadShutOut = ({ probe = null, allowed = true, refused = true } = {}) => {
+      let live;
       const h = makeBackgroundHarness({
         source, permissions: allowed,
-        tabsGet: (id) => ({ id, url: "https://example.com/" }),
+        tabsGet: () => live,
         tabMessageHandler: async () => { if (!probe) throw new Error("Could not establish connection"); return probe; },
         executeScript: async () => { if (refused) throw new Error("Invalid call to scripting.executeScript(). Could not execute script on this tab."); return [{ result: true }]; },
       });
       return {
         h,
-        complete: async (t) => { h.events.onTabUpdated.emit(t.id, { status: "complete" }, t); await settle(20); },
+        complete: async (t) => { live = t; h.events.onTabUpdated.emit(t.id, { status: "complete" }, t); await settle(20); },
       };
     };
+
+    for (const reason of ["closed", "removed during probe", "navigated", "loading", "closed during creation"]) {
+      const p = loadShutOut();
+      await settle(20);
+      const { h } = p;
+      const create = h.browser.tabs.create;
+      if (reason === "closed") h.browser.tabs.get = async () => { throw new Error("No such tab"); };
+      if (reason === "navigated") h.browser.tabs.get = async () => ({ ...tab, url: tab.url + "/next" });
+      if (reason === "loading") h.browser.tabs.get = async () => ({ ...tab, status: "loading" });
+      if (reason === "closed during creation") {
+        h.browser.tabs.create = async props => {
+          const replacement = await create(props);
+          h.events.onTabRemoved.emit(tab.id);
+          return replacement;
+        };
+      }
+      const completing = p.complete(tab);
+      if (reason === "removed during probe") h.events.onTabRemoved.emit(tab.id);
+      await completing;
+      const creating = reason === "closed during creation";
+      check(`[${label}] recovery leaves original alone and no copy open when ${reason}`,
+        h.tabsCreated.length === Number(creating)
+          && JSON.stringify(h.tabsRemoved) === JSON.stringify(creating ? [101] : []));
+    }
 
     const page = loadShutOut();
     await settle(20);
@@ -892,12 +917,25 @@ for (const [label, source] of [['source', canonicalSource], ['bundle', bundleSou
 
   const rgSrc = readRepo("wBlock Scripts (iOS)", "Resources", "redirect-guard.js");
   let navHandler = null, blocked = false;
+  const rgStyles = [];
+  const makeEl = () => {
+    const props = {};
+    const el = {
+      setAttribute() {}, appendChild() {}, addEventListener() {},
+      attachShadow: () => ({ appendChild() {}, querySelector: () => null }),
+      style: { setProperty(k, v) { props[k] = v; } },
+      _props: props,
+    };
+    rgStyles.push(props);
+    return el;
+  };
   const rgCtx = vm.createContext({
     location: { protocol: "https:", hostname: "site.example", pathname: "/", href: "https://site.example/" },
     localStorage: { getItem: () => "1", setItem() {}, removeItem() {} },
     navigation: { addEventListener: (_t, fn) => { navHandler = fn; } },
-    document: { documentElement: null, body: null, addEventListener() {}, querySelectorAll: () => [], createTextNode: () => ({}), createElement: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {}, attachShadow: () => ({ appendChild() {}, querySelector: () => null }), style: {} }) },
-    MutationObserver: class { observe() {} }, addEventListener() {}, URL, Object, Date, Math, performance: { now: () => 1000 },
+    visualViewport: { scale: 0.4, addEventListener() {}, removeEventListener() {} },
+    document: { documentElement: null, body: null, addEventListener() {}, querySelectorAll: () => [], createTextNode: () => ({}), createElement: makeEl },
+    MutationObserver: class { observe() {} }, addEventListener() {}, removeEventListener() {}, URL, Object, Date, Math, performance: { now: () => 1000 },
   });
   rgCtx.window = rgCtx.top = rgCtx.globalThis = rgCtx;
   vm.runInContext(rgSrc, rgCtx);
@@ -905,6 +943,19 @@ for (const [label, source] of [['source', canonicalSource], ['bundle', bundleSou
   check("redirect-guard ignores localStorage trusted flag and removes debug bypasses (M2T5F1WJ)",
     blocked && rgCtx.__wblockRedirectGuardDebug.state().trusted === false
       && !("trustSite" in rgCtx.__wblockRedirectGuardDebug) && !("allowPending" in rgCtx.__wblockRedirectGuardDebug));
+  check("redirect-guard scales blocked banner for zoomed-out non-viewport pages (#1287)",
+    rgStyles.some((p) => p.left === "40px") && rgStyles.some((p) => p["--s"] === "2.5"));
+
+  const ytBounceCtx = vm.createContext({
+    location: { protocol: "https:", hostname: "www.youtube.com", pathname: "/redirect", href: "https://www.youtube.com/redirect?q=https%3A%2F%2Fstore.steampowered.com%2F&html_redirect=1" },
+    navigation: { addEventListener() {} },
+    document: { documentElement: null, body: null, addEventListener() {}, querySelectorAll: () => [] },
+    MutationObserver: class { observe() {} }, addEventListener() {}, URL, Object, Date, Math, performance: { now: () => 1000 },
+  });
+  ytBounceCtx.window = ytBounceCtx.top = ytBounceCtx.globalThis = ytBounceCtx;
+  vm.runInContext(rgSrc, ytBounceCtx);
+  check("redirect-guard skips YouTube /redirect outbound bounce pages (#1287)",
+    !ytBounceCtx.__wblockRedirectGuardInstalled);
 }
 
 // 10. Safari address-bar search redirects respect per-rule priority (keyword rules beat general search redirect, #1270).
