@@ -195,6 +195,7 @@ public enum WebExtensionRequestHandler {
             case "setUserScriptsSiteDisabled": handleSetUserScriptsSiteDisabled(message: message, context: context); return
             case "setUserScriptSiteDisabledState": handleSetUserScriptSiteDisabledState(message: message, context: context); return
             case "gmXmlhttpRequestNative", "gmXmlhttpRequest": handleNativeGMXmlhttpRequest(message: message, context: context); return
+            case "alwaysAllowRedirects": handleAlwaysAllowRedirects(message: message, context: context); return
             case "getBlockingPausedState": reply(context, blockingPausedStatePayload()); return
             case "getPopupState": handleGetPopupState(message: message, context: context); return
             case "resumeBlocking": handleResumeBlocking(context: context); return
@@ -210,6 +211,8 @@ public enum WebExtensionRequestHandler {
             case "setSiteDisabledState": handleSetSiteDisabledState(message: message, context: context, mode: .master); return
             case "getSiteCosmeticFilteringState": reply(context, siteCosmeticFilteringStatePayload(for: trimmed(message, "host"))); return
             case "setSiteCosmeticFilteringState": handleSetSiteCosmeticFilteringState(message: message, context: context); return
+            case "setSiteFix": handleSetSiteFix(message: message, context: context); return
+            case "getSiteReportURL": handleGetSiteReportURL(message: message, context: context); return
             case "getCleanPageURL": handleGetCleanPageURL(message: message, context: context); return
             case "getRemoveParamDNRRules", "getDisabledSitesDNRRules":
                 handleGetDNRRules(message: message, context: context, disabledSites: action == "getDisabledSitesDNRRules"); return
@@ -453,6 +456,7 @@ public enum WebExtensionRequestHandler {
     private static func reloadAfterSiteDisabledChange(
         disabled: Bool,
         includeOK: Bool,
+        cosmeticDisabledSites: [String]? = nil,
         manager: ProtobufDataManager
     ) async -> [String: Any?] {
         let effectiveDisabledSites = filterDisabledSites(from: manager)
@@ -470,7 +474,7 @@ public enum WebExtensionRequestHandler {
         let platform = currentPlatform
         let applyStart = Date()
         let summary = await Task.detached(priority: .userInitiated) {
-            await applyDisabledSitesFastPath(disabledSites: effectiveDisabledSites, platform: platform)
+            await applyDisabledSitesFastPath(disabledSites: effectiveDisabledSites, cosmeticDisabledSites: cosmeticDisabledSites, platform: platform)
         }.value
         if await dnrTask.value, UpgradeStateStore.unappliedFilterChangesToken() == nil {
             let selectedFilters = manager.getFilterLists().filter { $0.isSelected }
@@ -557,6 +561,125 @@ public enum WebExtensionRequestHandler {
                 }
             }
             reply(context, await reloadAfterSiteDisabledChange(disabled: disabled, includeOK: mode != .master, manager: manager))
+        }
+    }
+
+    // MARK: - Fix This Site (#1289)
+
+    @MainActor
+    private static func siteFixPayload(for rawHost: String, manager: ProtobufDataManager) -> [String: Any] {
+        guard let host = DisabledSitesNormalizer.normalizedDomain(rawHost),
+              let fix = SiteFix.active(SiteFix.saved(for: host), for: host, in: manager.appData, cosmeticSites: CosmeticFilteringPreference.sites()) else {
+            return ["done": false]
+        }
+        return [
+            "done": true, "changed": !fix.isEmpty,
+            "needsApp": fix.needsApply && UpgradeStateStore.hasUnappliedFilterChanges(),
+            "more": !SiteFix.extraLists(for: host, in: manager.appData, defaultLists: DefaultFilterLists.published()).isEmpty,
+        ]
+    }
+
+    private static func handleSetSiteFix(message: [String: Any?], context: NSExtensionContext) {
+        let undo = message["undo"] as? Bool ?? false, more = message["more"] as? Bool ?? false
+        guard let host = DisabledSitesNormalizer.normalizedDomain(trimmed(message, "host")) else {
+            replyError(context, "Invalid host"); return
+        }
+        Task { @MainActor in
+            let manager = await freshDataManager()
+            let cosmeticSites = CosmeticFilteringPreference.sites()
+            let saved = SiteFix.saved(for: host)
+            let defaultLists = DefaultFilterLists.published()
+            let fix = if undo {
+                SiteFix.active(saved, for: host, in: manager.appData, cosmeticSites: cosmeticSites)
+            } else if more {
+                SiteFix.continuing(for: host, in: manager.appData, cosmeticSites: cosmeticSites, saved: saved, defaultLists: defaultLists)
+            } else {
+                SiteFix.starting(for: host, in: manager.appData, cosmeticSites: cosmeticSites, saved: saved, defaultLists: defaultLists)
+            }
+            guard let fix, !BlockingPauseStore.isPaused() else {
+                reply(context, siteFixReply(for: host, applying: false, manager: manager)); return
+            }
+            // Saved before anything is cleared, so closing the popover mid-fix loses nothing.
+            if !undo { SiteFix.save(fix, for: host) }
+
+            let groupID = GroupIdentifier.shared.value
+            ContentBlockerService.markDisabledSitesApplyStarted(groupIdentifier: groupID)
+            defer { ContentBlockerService.markDisabledSitesApplyFinished(groupIdentifier: groupID) }
+
+            if !fix.isEmpty {
+                let saved = await manager.updateDataImmediately { data in
+                    if undo { fix.restore(to: &data, host: host) } else { fix.clear(from: &data, host: host) }
+                }
+                guard saved else { replyError(context, "Failed to save site settings"); return }
+                UserScriptManager.invalidateDocumentStartExecutionCache()
+            }
+            // Zapper rules and list scopes are compiled in; only the app can recompile them.
+            var needsApply = !fix.lists.isEmpty || !fix.listsTurnedOff.isEmpty || (!undo && fix.zapperWasOff == false)
+            var cosmeticDisabledSites: [String]?
+            if !fix.cosmetic.isEmpty {
+                let nextSites = undo
+                    ? fix.restoredCosmeticSites(cosmeticSites)
+                    : CosmeticFilteringPreference.clearingOverride(sites: cosmeticSites, onHost: host)
+                CosmeticFilteringPreference.setSites(nextSites)
+                let isEnabled = CosmeticFilteringPreference.isEnabled(), compiledSites = CosmeticFilteringPreference.compiledSites()
+                cosmeticDisabledSites = CosmeticFilteringPreference.fastPathDisabledSites(isEnabled: isEnabled, sites: nextSites, compiledSites: compiledSites)
+                if CosmeticFilteringPreference.isEnabled(onHost: host, isEnabled: isEnabled, sites: nextSites),
+                   CosmeticFilteringPreference.requiresFullApply(enablingHost: host, compiledSites: compiledSites) {
+                    needsApply = true
+                }
+            }
+            if fix.changesDisabledSites, !more {
+                let outcome = await reloadAfterSiteDisabledChange(
+                    disabled: false, includeOK: true, cosmeticDisabledSites: cosmeticDisabledSites, manager: manager
+                )
+                if outcome["requiresFullApply"] as? Bool == true || (outcome["failedTargets"] as? Int ?? 0) > 0 { needsApply = true }
+            }
+            if needsApply { UpgradeStateStore.markUnappliedFilterChanges() }
+
+            if undo {
+                SiteFix.save(nil, for: host)
+            } else {
+                var finished = fix
+                finished.finished = true
+                finished.needsApply = needsApply
+                SiteFix.save(finished, for: host)
+            }
+            #if os(macOS)
+            let applying = needsApply ? await requestUpdateFromApp() : false
+            #else
+            let applying = false
+            #endif
+            var payload = siteFixReply(for: host, applying: applying, manager: manager)
+            payload["requiresFullApply"] = needsApply
+            reply(context, payload)
+        }
+    }
+
+    @MainActor
+    private static func siteFixReply(for host: String, applying: Bool, manager: ProtobufDataManager) -> [String: Any?] {
+        [
+            "ok": true, "siteFix": siteFixPayload(for: host, manager: manager),
+            "applying": applying, "zapperDisabled": manager.isZapperDisabled(forHost: host),
+        ]
+    }
+
+    private static func handleGetSiteReportURL(message: [String: Any?], context: NSExtensionContext) {
+        let host = DisabledSitesNormalizer.normalizedDomain(trimmed(message, "host"))
+        #if os(macOS)
+        let platform = "macOS"
+        #else
+        let platform = "iOS"
+        #endif
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+        Task { @MainActor in
+            let url = SiteReport.url(
+                host: host, lists: await freshDataManager().getFilterLists(),
+                extraListsOff: host.flatMap { SiteFix.saved(for: $0) }?.listsTurnedOff.isEmpty == false,
+                system: "\(platform) \(os.majorVersion).\(os.minorVersion)", version: version
+            )
+            reply(context, ["ok": url != nil, "url": url?.absoluteString])
         }
     }
 
@@ -658,6 +781,7 @@ public enum WebExtensionRequestHandler {
                 "cosmeticState": siteCosmeticFilteringStatePayload(for: host),
                 "pageUserScripts": await pageUserScriptsPayload(for: urlString, refreshedDataManager: manager),
                 "videoSnifferState": videoSnifferStatePayload(),
+                "siteFix": siteFixPayload(for: host, manager: manager),
             ])
         }
     }
@@ -901,6 +1025,15 @@ public enum WebExtensionRequestHandler {
     /// Launches the containing app as a headless helper: no Dock icon, no
     /// window, no activation. The app runs the queued rebuild and quits
     /// itself (#528). Falls back to a plain URL open if the launch API stalls.
+    /// Asks the app, launching it hidden if needed, to update and apply. False when it can't start now.
+    private static func requestUpdateFromApp() async -> Bool {
+        guard let claim = FilterUpdatePopupStatus.requestUpdate() else { return false }
+        if NSRunningApplication.runningApplications(withBundleIdentifier: "skula.wBlock").contains(where: { !$0.isTerminated }) { return true }
+        if await launchContainingAppHeadless(reason: .popupUpdate) { return true }
+        _ = FilterUpdatePopupStatus.finish(.failed(message: "Open wBlock to update filters."), claim: claim)
+        return false
+    }
+
     private static func launchContainingAppHeadless(reason: HeadlessLaunch.Reason) async -> Bool {
         guard let appURL = HeadlessLaunch.containingAppURL() else {
             return NSWorkspace.shared.open(URL(string: "wblockapp://update-filters")!)
@@ -952,10 +1085,7 @@ public enum WebExtensionRequestHandler {
             case .alreadyRunning:
                 reply(context, ["ok": true, "accepted": false, "state": FilterUpdatePopupStatus.State.running.rawValue])
             case .timedOut, .unavailable:
-                let claim = FilterUpdatePopupStatus.requestUpdate()
-                let opened = claim != nil ? await Self.launchContainingAppHeadless(reason: .popupUpdate) : false
-                if let claim, !opened { _ = FilterUpdatePopupStatus.finish(.failed(message: "Open wBlock to update filters."), claim: claim) }
-                let started = claim != nil && opened
+                let started = await requestUpdateFromApp()
                 reply(context, ["ok": true, "accepted": started, "state": (started ? FilterUpdatePopupStatus.State.running : .failed).rawValue])
             }
         }
@@ -1101,7 +1231,8 @@ public enum WebExtensionRequestHandler {
         let userScriptManager = activeUserScriptManager
         await userScriptManager.refreshFromDiskForExecution(alreadyRefreshedDataManager: refreshedDataManager)
         let payloadMutationRevision = userScriptManager.payloadMutationRevision
-        let matchedScripts = userScriptManager.getEnabledUserScriptsForURL(urlString)
+        // The extension's own redirect-guard.js runs in place of the downloaded copy.
+        let matchedScripts = userScriptManager.getEnabledUserScriptsForURL(urlString).filter { !BuiltInUserScripts.isRedirectGuard($0) }
         let userScripts = matchedScripts.filter { !$0.noframes || message["isTopFrame"] as? Bool == true }
 
         let documentStartInlineCap = max(maxInlineContentBytes, Self.documentStartInlineContentCap)
@@ -1317,6 +1448,20 @@ public enum WebExtensionRequestHandler {
             await manager.refreshFromDiskForExecution()
             let ok = await manager.setUserScript(withId: scriptID, disabledOnHost: host, disabled: disabled, includingParents: true)
             reply(context, ok ? ["ok": true] : ["ok": false, "error": "Userscript not found"])
+        }
+    }
+
+    /// "Always Allow" on the blocked-redirect banner turns the script off for that
+    /// site, the same setting as its switch in the popup, so it syncs and can be undone there.
+    private static func handleAlwaysAllowRedirects(message: [String: Any?], context: NSExtensionContext) {
+        let host = trimmed(message, "host")
+        Task { @MainActor in
+            let manager = activeUserScriptManager
+            await manager.refreshFromDiskForExecution()
+            guard let script = manager.userScripts.first(where: BuiltInUserScripts.isRedirectGuard) else {
+                replyError(context, "Userscript not found"); return
+            }
+            reply(context, ["ok": await manager.setUserScript(withId: script.id, disabledOnHost: host, disabled: true)])
         }
     }
 
@@ -1655,9 +1800,21 @@ public enum WebExtensionRequestHandler {
         guard !hostname.isEmpty else { replyError(context, "Missing hostname"); return }
         let disabled = message["disabled"] as? Bool ?? false
         Task { @MainActor in
-            _ = await freshDataManager()
-            await ProtobufDataManager.shared.setZapperRulesDisabled(disabled, forHost: hostname)
-            reply(context, ["ok": true, "disabled": ProtobufDataManager.shared.isZapperDisabled(forHost: hostname)])
+            let manager = await freshDataManager()
+            let needsApply = disabled && !manager.isZapperDisabled(forHost: hostname) && SiteFix.hasZapperRules(for: hostname, in: manager.appData)
+            await manager.setZapperRulesDisabled(disabled, forHost: hostname)
+            let isDisabled = manager.isZapperDisabled(forHost: hostname)
+            guard needsApply, isDisabled else {
+                reply(context, ["ok": true, "disabled": isDisabled]); return
+            }
+            UpgradeStateStore.markUnappliedFilterChanges()
+            #if os(macOS)
+            // Only the popover asks; the page itself also sends this when it migrates an old setting.
+            let applying = message["apply"] as? Bool == true ? await requestUpdateFromApp() : false
+            #else
+            let applying = false
+            #endif
+            reply(context, ["ok": true, "disabled": isDisabled, "requiresFullApply": true, "applying": applying])
         }
     }
 
@@ -1702,7 +1859,7 @@ public enum WebExtensionRequestHandler {
         var redirectGuardActive = false, redirectGuardOnlySelected = false
         var redirectGuardAllowedHosts: [String] = [], redirectGuardExcludedHosts: [String] = []
         if BuiltInUserScripts.supportsNavigationAPI,
-           let script = userScripts.first(where: { $0.isEnabled && !$0.isLocal && $0.url?.absoluteString == BuiltInUserScripts.redirectGuardURL }) {
+           let script = userScripts.first(where: { $0.isEnabled && BuiltInUserScripts.isRedirectGuard($0) }) {
             let siteAccess = manager.userScriptSiteAccess(forScriptID: script.id.uuidString)
             let disabledHosts = manager.getUserScriptDisabledHosts()[script.id.uuidString] ?? []
             redirectGuardExcludedHosts = Set((disabledHosts + manager.userScriptsDisabledSites + manager.disabledSites).compactMap(DisabledSitesNormalizer.normalizedDomain)).sorted()

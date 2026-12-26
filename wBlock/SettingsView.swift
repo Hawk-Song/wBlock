@@ -613,6 +613,44 @@ struct SettingsView: View {
             showSafariSettingsPath = true
         }
     }
+
+    private var safariSettingsFallbackPopover: some View {
+        let content = VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Open Safari Extension Settings")
+                    .font(.headline)
+                safariSettingsPath
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Button("OK", role: .cancel) {
+                    showSafariSettingsPath = false
+                }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+                if #available(iOS 26.2, *) {
+                    Button("Try Again") {
+                        showSafariSettingsPath = false
+                        requestSafariSettings()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 260, maxWidth: 300)
+        .fixedSize(horizontal: false, vertical: true)
+
+        return Group {
+            if #available(iOS 16.4, *) {
+                content.presentationCompactAdaptation(.popover)
+            } else {
+                content
+            }
+        }
+    }
     #endif
 
     private var openSafariSettingsButton: some View {
@@ -624,13 +662,9 @@ struct SettingsView: View {
             #endif
         } label: {
             #if os(iOS)
-            Label {
-                rowLabel("Open Safari Extension Settings", detail: safariSettingsPath)
-            } icon: {
-                Image(systemName: "gear")
-            }
+            rowLabel("Open Safari Extension Settings", detail: safariSettingsPath)
             #else
-            SettingsRowLabel("Open Safari Extension Settings", systemImage: "gear", accessory: .app)
+            SettingsRowLabel("Open Safari Extension Settings", accessory: .app)
             #endif
         }
         #if os(macOS)
@@ -647,13 +681,12 @@ struct SettingsView: View {
             safariSettingsAttempt = nil
             showSafariSettingsPath = true
         }
-        .alert("Open Safari Extension Settings", isPresented: $showSafariSettingsPath) {
-            if #available(iOS 26.2, *) {
-                Button("Try Again") { requestSafariSettings() }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            safariSettingsPath
+        .popover(
+            isPresented: $showSafariSettingsPath,
+            attachmentAnchor: .rect(.bounds),
+            arrowEdge: .bottom
+        ) {
+            safariSettingsFallbackPopover
         }
         #endif
     }
@@ -735,10 +768,10 @@ struct SettingsView: View {
         }
         #else
         Button { exportBackup() } label: {
-            Label("Export Settings…", systemImage: "square.and.arrow.up")
+            Text("Export Settings…")
         }
         Button { showingImportDialog = true } label: {
-            Label("Import Settings…", systemImage: "square.and.arrow.down")
+            Text("Import Settings…")
         }
         #endif
     }
@@ -992,7 +1025,7 @@ struct SettingsView: View {
                     Task { await syncManager.syncNow(trigger: "Manual") }
                 } label: {
                     HStack {
-                        Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                        Text("Sync Now")
                         Spacer()
                         if syncManager.isSyncing {
                             ProgressView()
@@ -1031,7 +1064,7 @@ struct SettingsView: View {
             CompatibleLabeledContent("Version") {
                 Text(
                     Bundle.main.infoDictionary?["CFBundleShortVersionString"]
-                        as? String ?? "Unknown"
+                        as? String ?? String(localized: "Unknown")
                 )
             }
             aboutLinkRow("FAQ", destination: Self.faqURL)
@@ -1144,14 +1177,15 @@ struct SettingsView: View {
                 showingRestartConfirmation = true
             } label: {
                 HStack(alignment: .center, spacing: 12) {
-                    Image(systemName: isRestarting ? "hourglass" : "arrow.counterclockwise")
-                        .font(.body)
-                        .foregroundStyle(.red)
-                        .frame(width: 24, alignment: .center)
                     rowLabel(
                         isRestarting ? "Restarting…" : "Restart Onboarding",
                         detail: Text("This will remove all filters, userscripts, and preferences, then relaunch the onboarding flow.")
                     )
+                    if isRestarting {
+                        Spacer(minLength: 8)
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

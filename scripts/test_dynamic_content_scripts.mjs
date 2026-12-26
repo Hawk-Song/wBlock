@@ -219,10 +219,10 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
     await Promise.all(h.events.onStartup.emit());
     await Promise.all(h.events.onInstalled.emit());
     await settle(20);
-    check(`[${label}] Element Zapper context menu avoids selection duplication, updates in place, and skips Cloudflare tabs`,
+    check(`[${label}] Element Zapper context menu covers selected text, updates in place, and skips Cloudflare tabs`,
       ctxOk && skippedCloudflare
         && menuItem?.title === "Element Zapper"
-        && !menuItem?.contexts?.includes("selection")
+        && menuItem?.contexts?.includes("selection")
         && !menuItem?.contexts?.includes("editable")
         && menuItem?.contexts?.includes("page")
         && h.contextMenus.items.size === 6
@@ -230,17 +230,33 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
         && h.contextMenus.updateCalls.length >= 2);
   }
 
-  // 5b. Cross-Site Redirect Protection MAIN-world document_start registration
+  // 5b. Cross-Site Redirect Protection isolated-world document_start registration
   {
+    const allowed = [];
     const h = loadDynamicBg({
       source,
       dynamicState: {
         userScriptsActive: true, redirectGuardActive: true, redirectGuardOnlySelected: false,
         redirectGuardAllowedHosts: [], redirectGuardExcludedHosts: ["trusted.example"],
       },
+      // Left by versions that ran the guard in the page's own world.
+      initialRegisteredScripts: [{ id: "wblock-redirect-guard", js: ["redirect-guard.js"], matches: ["http://*/*", "https://*/*"], allFrames: false, runAt: "document_start", world: "MAIN" }],
+      nativeHandler: (m) => {
+        if (m.action !== "alwaysAllowRedirects") return undefined;
+        allowed.push(m.host);
+        h.setDynamicState({ redirectGuardExcludedHosts: [m.host, ...Array.from({ length: 130 }, (_, i) => `s${i}.example`)] });
+        return { ok: true };
+      },
     });
     await settle(20);
     const rg = h.getRegistered().find((s) => s.id === "wblock-redirect-guard");
+    const page = { tab: { id: 5 }, frameId: 0, url: "https://portal.example/login" };
+    const allowReply = await h.onMessage({ action: "wblock:alwaysAllowRedirects", host: "forged.example" }, page);
+    const frameReply = await h.onMessage({ action: "wblock:alwaysAllowRedirects" }, { ...page, frameId: 3, url: "https://ad.example/" });
+    const rgAllowed = h.getRegistered().find((s) => s.id === "wblock-redirect-guard");
+    check(`[${label}] Always Allow saves only the top page's own host and stops the guard there, past 128 sites`,
+      allowReply?.ok === true && frameReply?.ok === false && JSON.stringify(allowed) === '["portal.example"]'
+        && rgAllowed?.excludeMatches.includes("*://*.portal.example/*") && rgAllowed.excludeMatches.includes("*://*.s129.example/*"));
     h.setDynamicState({ redirectGuardOnlySelected: true, redirectGuardAllowedHosts: ["only-here.example"], redirectGuardExcludedHosts: [] });
     h.pushNativePort({ action: "wblock:userscriptsChanged" });
     await settle(20);
@@ -248,9 +264,9 @@ for (const [label, bgPath] of BACKGROUND_FILES) {
     h.setDynamicState({ userScriptsActive: false, redirectGuardActive: false, redirectGuardOnlySelected: false, redirectGuardAllowedHosts: [] });
     h.pushNativePort({ action: "wblock:userscriptsChanged" });
     await settle(20);
-    check(`[${label}] redirect guard registers MAIN document_start, honors host scoping, and unregisters`,
+    check(`[${label}] redirect guard registers isolated document_start, honors host scoping, and unregisters`,
       JSON.stringify(rg?.js) === '["redirect-guard.js"]' && JSON.stringify(rg?.matches) === '["http://*/*","https://*/*"]'
-        && rg?.world === "MAIN" && rg?.runAt === "document_start" && rg?.allFrames === false
+        && rg?.world === "ISOLATED" && rg?.runAt === "document_start" && rg?.allFrames === false
         && rg.excludeMatches.includes("*://*.trusted.example/*") && rg.excludeMatches.includes("*://challenges.cloudflare.com/*")
         && rg.excludeMatches.includes("*://search.brave.com/go/*")
         && rg.excludeMatches.includes("*://youtube.com/redirect*") && rg.excludeMatches.includes("*://*.youtube.com/redirect*")
@@ -492,6 +508,20 @@ for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src
   const plainEnter = dispatchDocEvent("keydown", { key: "Enter", shiftKey: false }); await settle();
   const permSaved = plainEnter.defaultPrevented && syncCalls.length === 1 && JSON.stringify(syncCalls[0].added) === '["#promo-slot"]';
 
+  // With nothing picked, Return is Cancel: it closes the panel and reverts the session. A held key is not.
+  dispatchDocEvent("keydown", { key: "Enter", repeat: true }); await settle();
+  const heldIgnored = elementsById.has("wblock-zapper-root") && syncCalls.length === 1;
+  // The panel takes focus when it opens; only its buttons keep Return.
+  const host = elementsById.get("wblock-zapper-root");
+  lastShadow.activeElement = trackEl("BUTTON");
+  dispatchDocEvent("keydown", { key: "Enter", target: host }); await settle();
+  const buttonKeepsEnter = elementsById.has("wblock-zapper-root");
+  lastShadow.activeElement = trackEl("DIV");
+  const cancelEnter = dispatchDocEvent("keydown", { key: "Enter", target: host }); await settle();
+  const enterCancels = heldIgnored && buttonKeepsEnter && cancelEnter.defaultPrevented && !elementsById.has("wblock-zapper-root")
+    && syncCalls.length === 2 && JSON.stringify(syncCalls[1].removed) === '["#promo-slot"]'
+    && !(elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#ad-slot");
+
   const deact = await dispatchCallback({ type: "wblock:zapper:deactivate" });
   const unmounted = !elementsById.has("wblock-zapper-root") && !elementsById.has("wblock-zapper-cursor");
 
@@ -590,6 +620,18 @@ for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src
   check(`[${label}] zapper picker selects and hides cross-origin iframes (e.g. Vuukle) by shielding pointer-events during picking`,
     iframeShieldRules && shieldWasDisabledDuringHitTest && shieldRestoredAfterHitTest && vuukleIframeHidden);
 
+  // The panel follows its own language, not the direction of the page it is on.
+  const panelDirections = [];
+  for (const done of ["Done", "تم", "انجام شد"]) {
+    sandbox.browser.i18n.getMessage = (key) => (key === "zapper_button_done" ? done : "");
+    await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+    await settle();
+    panelDirections.push(findInShadow((n) => n.id === "wblock-zapper-root")?.dir);
+    await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  }
+  sandbox.browser.i18n.getMessage = () => "";
+  check(`[${label}] zapper panel direction follows its language`, panelDirections.join() === "ltr,rtl,rtl", panelDirections.join());
+
   // Re-picking a child inside a selected ancestor must select that child instead of stepping up or no-oping (#1282).
   await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
   await settle();
@@ -632,6 +674,73 @@ for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src
     outerAtBoundary && repickedInnerFromBoundary && hidInnerAfterBoundaryRepick
       && arrowUpStillWorks && repickedSiblingInsideParent);
 
+  // Touch scrolling must not be blocked on touchstart/touchmove; only an unmoved single-finger tap selects on touchend.
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const touchTarget = Object.assign(trackEl("DIV"), { id: "touch-banner", isConnected: true });
+  rootEl.appendChild(touchTarget);
+  sandbox.document.elementFromPoint = () => touchTarget;
+  sandbox.document.querySelectorAll = (sel) => (sel === "#touch-banner" ? [touchTarget] : []);
+  const touchClearBtn = findInShadow((n) => n.getAttribute?.("aria-label") === "Clear selection");
+  await new Promise((r) => setTimeout(r, 130));
+  const scrollStart = dispatchDocEvent("touchstart", { target: touchTarget, clientX: undefined, clientY: undefined, touches: [{ clientX: 50, clientY: 200 }] });
+  const scrollPtrDown = dispatchDocEvent("pointerdown", { target: touchTarget, pointerType: "touch", clientX: 50, clientY: 200 });
+  const scrollMove = dispatchDocEvent("touchmove", { target: touchTarget, clientX: undefined, clientY: undefined, touches: [{ clientX: 50, clientY: 140 }] });
+  const scrollEnd = dispatchDocEvent("touchend", { target: touchTarget, clientX: undefined, clientY: undefined, touches: [], changedTouches: [{ clientX: 50, clientY: 140 }] });
+  const scrollAllowed = !scrollStart.defaultPrevented && !scrollPtrDown.defaultPrevented
+    && !scrollMove.defaultPrevented && !scrollEnd.defaultPrevented && touchClearBtn?.disabled === true;
+  await new Promise((r) => setTimeout(r, 130));
+  const tapStart = dispatchDocEvent("touchstart", { target: touchTarget, clientX: undefined, clientY: undefined, touches: [{ clientX: 60, clientY: 200 }] });
+  const tapPtrDown = dispatchDocEvent("pointerdown", { target: touchTarget, pointerType: "touch", clientX: 60, clientY: 200 });
+  const tapEnd = dispatchDocEvent("touchend", { target: touchTarget, clientX: undefined, clientY: undefined, touches: [], changedTouches: [{ clientX: 62, clientY: 202 }] });
+  const syntheticClick = dispatchDocEvent("click", { target: touchTarget, clientX: 62, clientY: 202 });
+  const tapSelected = !tapStart.defaultPrevented && !tapPtrDown.defaultPrevented
+    && tapEnd.defaultPrevented && syntheticClick.defaultPrevented && touchClearBtn?.disabled === false;
+  sandbox.document.elementFromPoint = origElementFromPoint;
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  check(`[${label}] zapper picker allows touch scrolling while still selecting on stationary touch taps`,
+    scrollAllowed && tapSelected);
+
+  // Reddit takes an off-screen post out of the page and puts the same one back: the pick must survive,
+  // and hiding it meanwhile must use the selector from when it was in the page.
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const feedPost = Object.assign(trackEl("ARTICLE"), { id: "feed-post", isConnected: true });
+  sandbox.document.body.appendChild(feedPost);
+  sandbox.document.elementFromPoint = () => feedPost;
+  sandbox.document.querySelectorAll = (sel) => (sel === "#feed-post" && feedPost.isConnected ? [feedPost] : []);
+  const feedClearBtn = findInShadow((n) => n.getAttribute?.("aria-label") === "Clear selection");
+  const feedHighlight = findInShadow((n) => n.id === "wblock-zapper-highlight") ?? elementsById.get("wblock-zapper-highlight");
+  const scrollPage = () => { for (const fn of winListeners.get("scroll") ?? []) fn({ type: "scroll" }); };
+  await new Promise((r) => setTimeout(r, 130));
+  dispatchDocEvent("pointerdown", { target: feedPost });
+  feedPost.isConnected = false; scrollPage();
+  const keptWhileGone = feedClearBtn?.disabled === false && feedHighlight?.style.display === "none";
+  feedPost.isConnected = true; scrollPage();
+  const outlinedOnReturn = feedClearBtn?.disabled === false && feedHighlight?.style.display === "block";
+  feedPost.isConnected = false; scrollPage();
+  dispatchDocEvent("keydown", { key: "Enter", shiftKey: true }); await settle();
+  const hidWhileGone = (elementsById.get("wblock-zapper-temp-style")?.textContent || "").includes("#feed-post");
+  sandbox.document.elementFromPoint = origElementFromPoint;
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  check(`[${label}] zapper picker keeps its pick while the page removes it during scrolling`,
+    keptWhileGone && outlinedOnReturn && hidWhileGone, JSON.stringify({ keptWhileGone, outlinedOnReturn, hidWhileGone }));
+
+  // YouTube moves one shared preview player to the hovered video, so hover must not reach the page while picking.
+  await dispatchCallback({ type: "wblock:zapper:activate", fromContextMenu: false });
+  await settle();
+  const hoverReachesPage = (type, target) => {
+    let stopped = false;
+    const event = { type, target, isTrusted: true, pointerType: "mouse", clientX: 5, clientY: 5, stopPropagation() { stopped = true; }, preventDefault() {}, stopImmediatePropagation() { stopped = true; } };
+    for (const map of [winListeners, docListeners]) for (const fn of [...(map.get(type) ?? [])]) fn(event);
+    return !stopped;
+  };
+  const hoverTypes = ["mouseover", "mouseenter", "mousemove", "pointerover", "pointerenter", "pointermove", "mouseout", "mouseleave"];
+  const leakedHover = hoverTypes.filter((type) => hoverReachesPage(type, pickedEl));
+  await dispatchCallback({ type: "wblock:zapper:deactivate" });
+  const stillHeld = hoverTypes.filter((type) => !hoverReachesPage(type, pickedEl));
+  check(`[${label}] zapper picker keeps hover from the page only while picking`, !leakedHover.length && !stillHeld.length, JSON.stringify({ leakedHover, stillHeld }));
+
   const stagedWrites = [];
   sandbox.browser.storage.local.set = async (items) => { stagedWrites.push(items); };
   sandbox.browser.runtime.sendMessage = async () => undefined;
@@ -661,7 +770,7 @@ for (const [label, dir] of [["extension-src", path.join(repoRoot, "extension-src
     && (elementsById.get("wblock-zapper-style")?.textContent || "").includes("#fail-slot");
   check(`[${label}] split zapper-picker activates, deactivates, and handles asleep background (#1041)`,
     act.ret === true && act.payload?.ok === true && act.payload.handledBy === "zapper-content" && mounted && cursorMounted
-      && allSwallowed && tempHidden && permSaved && deact.ret === true && deact.payload?.ok === true && unmounted
+      && allSwallowed && tempHidden && permSaved && enterCancels && deact.ret === true && deact.payload?.ok === true && unmounted
       && asleepNoToken.ret === true && failedCleanly
       && asleep.ret === true && asleep.payload?.ok === true && asleep.payload.handledBy === "zapper-content"
       && elementsById.has("wblock-zapper-root") && initialApplied && asleepStaged);

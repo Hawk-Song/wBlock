@@ -23,7 +23,7 @@ struct ContentBlockerPipelineTests {
         try testSiteExclusionIgnoreSegment()
         try testDomainCaseNormalization()
         try testSpotifyAdFallback()
-        try testAdmiralTubiParamountCompatibility()
+        try testSiteCompatibilityRules()
         try testCookieNoticesSgCookieOptinCompatibility()
         try testSlotOverflowAndBudgetRejection()
         try testCompilationProvenanceAndMigration()
@@ -445,7 +445,7 @@ struct ContentBlockerPipelineTests {
         }
     }
 
-    private static func testAdmiralTubiParamountCompatibility() throws {
+    private static func testSiteCompatibilityRules() throws {
         try withTempContainer("issue-1278-compat") { container, group in
             let targets = ContentBlockerTargetManager.shared.allTargets(forPlatform: .iOS)
             let ads = mkFilter("Ads", cat: .ads, rules: 10)
@@ -454,6 +454,7 @@ struct ContentBlockerPipelineTests {
                 ||g.doubleclick.net^
                 ||ad.doubleclick.net^
                 ||imasdk.googleapis.com^
+                ||html-load.com^$important,domain=kurashiru.com
                 ||ads.adrise.tv^$3p
                 .mp4$media,redirect=noopmp3-0.1s,domain=tubitv.com
                 """, in: container)
@@ -478,6 +479,14 @@ struct ContentBlockerPipelineTests {
             check(!safariBlocks("https://nc-aka2.tubi.video/abc/123.mp4?hdntl=1", on: "tubitv.com", type: "media", in: blockers), "Tubi HLS mp4 allowed")
             check(!safariBlocks("https://imasdk.googleapis.com/js/sdkloader/ima3.js", on: "tubitv.com", type: "script", in: blockers), "Tubi ima3.js allowed")
             check(safariBlocks("https://ads.adrise.tv/ad.mp4", on: "tubitv.com", type: "media", in: blockers), "Tubi ads.adrise.tv still blocked")
+            for host in ["rainmaker", "rainmaker4"] {
+                check(safariBlocks("https://\(host).production-public.tubi.io/v2/rev/vod/WEB?app_id=tubitv&app_mode=DEFAULT_MODE&content_id=1&now_pos=0&pub_id=05e&vpaid_enabled=false&os=Mac%20OS", on: "tubitv.com", type: "raw", in: blockers), "Tubi \(host) ad-break request blocked")
+            }
+            let advancedRules = try FileManager.default.contentsOfDirectory(at: container, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasSuffix(".advanced.txt") }.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+            check(safariBlocks("https://html-load.com/sdk.js", on: "www.kurashiru.com", type: "script", in: blockers), "Kurashiru keeps AdGuard Base SDK block")
+            check(advancedRules.contains("kurashiru.com#%#window.addEventListener"), "Kurashiru recovery guard emitted")
+            check(advancedRules.contains("$.items[?(@.ad_id)]"), "Tubi ad-item scriptlet emitted")
 
             typealias Rule = RemoveParamDNRRuleGenerator.DeclarativeRule
             _ = try RemoveParamDNRRuleGenerator.saveRules(for: selected, disabledSites: [], blockedCount: false, groupIdentifier: "unused", containerURL: container)
@@ -517,6 +526,17 @@ struct ContentBlockerPipelineTests {
             check(combinedAdvanced.contains("kameleoonDisplayPageTimeOut"), "Heise Kameleoon set-constant scriptlet emitted (#1284)")
             check(combinedAdvanced.contains("kameleoonLoadingStyleSheet"), "Heise Kameleoon style removal emitted (#1284)")
             check(safariBlocks("https://yxsu5ufd2m.kameleoon.eu/engine.js", on: "www.heise.de", type: "script", in: blockers), "Heise Kameleoon tracker remains blocked (#1284)")
+
+            // 6. XVideos / XNXX rotating-domain VAST video ads and PopUnder/interstitial endpoints are blocked natively + via scriptlets.
+            for site in ["www.xvideos.com", "www.xnxx.com"] {
+                check(safariBlocks("https://s.kghicvk.com/v1/vast.php?ts=123&idz=3761585", on: site, type: "fetch", in: blockers), "\(site) rotating VAST video ad blocked")
+                check(safariBlocks("https://\(site)/capping-manager/p/cr", on: site, type: "fetch", in: blockers), "\(site) popunder capping-manager blocked")
+                check(safariBlocks("https://s.kghicvk.com/venor.php?cookieconsent=true", on: site, type: "fetch", in: blockers), "\(site) venor popunder check blocked")
+                check(safariBlocks("https://a.opoxv.com/popunder1000.js", on: site, type: "script", in: blockers), "\(site) popunder1000.js blocked")
+            }
+            check(combinedAdvanced.contains("xv.conf.dyn.pps"), "XVideos/XNXX PopUnder disable scriptlet emitted")
+            check(combinedAdvanced.contains("xv.sda.pp.bNotCtaClick"), "XVideos/XNXX PopUnder CTA guard scriptlet emitted")
+            check(combinedAdvanced.contains("html5player.disableVideoAds"), "XVideos/XNXX HTML5Player disableVideoAds scriptlet emitted")
         }
     }
 

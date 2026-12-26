@@ -359,6 +359,61 @@
   "zapper_button_show_panel": {
     "message": "Afficher Element Zapper"
   },
+  "popup_site_overrides": {
+    "message": "Exceptions par site"
+  },
+  "popup_category_ads": {
+    "message": "Publicités"
+  },
+  "popup_category_privacy": {
+    "message": "Confidentialité"
+  },
+  "popup_category_security": {
+    "message": "Sécurité"
+  },
+  "popup_category_multipurpose": {
+    "message": "Polyvalent"
+  },
+  "popup_category_annoyances": {
+    "message": "Nuisances"
+  },
+  "popup_category_regional": {
+    "message": "Régionaux"
+  },
+  "popup_category_experimental": {
+    "message": "Expérimental"
+  },
+  "popup_category_custom": {
+    "message": "Personnalisé"
+  },
+  "popup_fix_site": {
+    "message": "Réparer ce site",
+    "description": "Button that puts the current site back on the default settings and reloads it."
+  },
+  "popup_fixing_site": {
+    "message": "Réparation…",
+    "description": "Shown while the site fix runs."
+  },
+  "popup_fix_done": {
+    "message": "Site réinitialisé",
+    "description": "Shown after the site was put back on the default settings."
+  },
+  "popup_fix_reloaded": {
+    "message": "Page rechargée",
+    "description": "Shown when the site had no custom settings, so only the page was reloaded."
+  },
+  "popup_fix_undo": {
+    "message": "Annuler",
+    "description": "Reverts the site fix."
+  },
+  "popup_fix_report": {
+    "message": "Toujours un problème ?",
+    "description": "Opens a prefilled bug report when the site fix did not help."
+  },
+  "popup_fix_finish": {
+    "message": "Ouvrez wBlock pour terminer",
+    "description": "Opens the app so Safari picks up the site fix."
+  },
   "popup_video_downloader": {
     "message": "Video Downloader",
     "description": "Section title for video sniffing and downloading in the popup."

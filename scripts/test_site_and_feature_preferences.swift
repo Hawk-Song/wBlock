@@ -13,6 +13,8 @@ struct SiteAndFeaturePreferencesTests {
         try await testSiteComponentDisablePolicy()
         try await testPopupStateBatch()
         try await testAdGuardExtraHostManifest()
+        try await testSiteFix()
+        testSiteReport()
         print("PASS: site and feature preferences suite")
     }
 
@@ -484,6 +486,204 @@ struct SiteAndFeaturePreferencesTests {
             let pFilt = await send(["action": "getNoAutoplayState", "host": "autoplay-check.example"])
             check(pFilt["enabled"] as? Bool == true && pFilt["siteAllowed"] as? Bool == false && pFilt["active"] as? Bool == true, "filters pause keeps autoplay active")
         }
+    }
+
+    // MARK: - Fix This Site (#1289)
+
+    private static func testSiteFix() async throws {
+        typealias Sites = CosmeticFilteringPreference.Sites
+        let host = "m.shop.test"
+        func capture(_ data: Wblock_Data_AppData, _ sites: Sites = .all) -> SiteFix { SiteFix(capturing: host, in: data, cosmeticSites: sites) }
+
+        // Every kind of override, on the host, its parent, a wildcard and unrelated sites.
+        var original = Wblock_Data_AppData()
+        original.whitelist.disabledSites = ["other.test", "shop.test"]
+        original.whitelist.filterDisabledSites = [host, "other.test"]
+        original.whitelist.userScriptsDisabledSites = ["shop.test"]
+        original.whitelist.noAutoplayAllowedSites = [host]
+        original.whitelist.noAutoplayBlockedSites = ["other.test"]
+        for id in ["everywhere", "scoped", "untouched"] {
+            var list = Wblock_Data_FilterListData(); list.id = id
+            if id == "everywhere" { list.excludedSites = ["other.test", "shop.*"] }
+            if id == "scoped" { list.onlySelectedSites = true; list.selectedSites.hosts = [host, "other.test"] }
+            original.filterLists.append(list)
+            var script = Wblock_Data_UserScriptData(); script.id = "script-\(id)"
+            original.userScripts.append(script)
+        }
+        original.userScriptDisabledHosts["script-everywhere"] = .with { $0.hosts = [host] }
+        original.userScriptAllowedHosts["script-scoped"] = .with { $0.hosts = [host] }
+        original.extensionData.zapperRulesByHost[host] = .with { $0.selectors = [".promo"] }
+        let sites = Sites(excludedSites: ["other.test", host])
+
+        let fix = capture(original, sites)
+        var fixed = original
+        fix.clear(from: &fixed, host: host)
+        let fixedSites = CosmeticFilteringPreference.clearingOverride(sites: sites, onHost: host)
+        check(capture(fixed, fixedSites).isEmpty, "a fixed site has nothing left to fix")
+        check(fixed.whitelist.disabledSites == ["other.test"] && fixed.whitelist.filterDisabledSites == ["other.test"]
+              && fixed.whitelist.noAutoplayBlockedSites == ["other.test"] && fixed.filterLists[0].excludedSites == ["other.test"]
+              && fixed.filterLists[1].selectedSites.hosts == ["other.test"] && fixed.filterLists[1].onlySelectedSites
+              && fixedSites.excludedSites == ["other.test"], "other sites keep their settings")
+        check(fixed.extensionData.zapperRulesByHost[host]?.selectors == [".promo"] && fixed.extensionData.zapperRulesByHost[host]?.disabled == true,
+              "zapper rules are switched off, not deleted")
+        check(fixed.userScriptAllowedHosts["script-scoped"]?.hosts == [], "a script limited to this site stays limited")
+
+        func comparable(_ data: Wblock_Data_AppData) -> Wblock_Data_AppData {
+            var data = data; data.whitelist.lastUpdated = 0; data.extensionData.lastUpdated = 0; return data
+        }
+        var undone = fixed
+        fix.restore(to: &undone, host: host)
+        check(comparable(undone) == comparable(original) && fix.restoredCosmeticSites(fixedSites) == sites, "undo restores exactly what was there")
+
+        // Undo leaves later changes elsewhere alone, and a deleted script stays deleted.
+        var later = fixed
+        later.whitelist.filterDisabledSites = ["later.test", "other.test"]
+        later.userScripts.removeAll { $0.id == "script-everywhere" }
+        later.userScriptAllowedHosts["script-scoped"] = nil
+        fix.restore(to: &later, host: host)
+        check(later.whitelist.filterDisabledSites == ["later.test", host, "other.test"] && later.userScriptDisabledHosts["script-everywhere"] == nil
+              && later.userScriptAllowedHosts["script-scoped"] == nil, "undo keeps later changes")
+
+        // The zapper switch: a leftover "off" with no rules goes back on; parent rules count.
+        var zapper = Wblock_Data_AppData()
+        zapper.extensionData.zapperRulesByHost[host] = .with { $0.disabled = true }
+        check(capture(zapper).zapperWasOff == true, "an off switch without rules is reset")
+        zapper.extensionData.zapperRulesByHost = ["shop.test": .with { $0.selectors = [".promo"] }]
+        check(capture(zapper).zapperWasOff == false, "rules from a parent site are switched off here")
+        check(SiteFix.hasZapperRules(for: "www.\(host)", in: zapper) && !SiteFix.hasZapperRules(for: "other.test", in: zapper), "zapper rules act on subdomains only")
+        zapper.extensionData.zapperRulesByHost["shop.test"]?.disabled = true
+        check(!SiteFix.hasZapperRules(for: host, in: zapper) && SiteFix.hasZapperRules(for: "shop.test", in: zapper), "a parent's switched-off rules don't act here")
+        check(capture(Wblock_Data_AppData()).isEmpty, "a site on defaults has nothing to fix")
+
+        // Undo is always what the site had before the fix, whatever order taps, interruptions,
+        // edits and expiry arrive in. Every sequence of six steps runs through the shipping rules.
+        enum Step: CaseIterable { case tap, interruptedTap, more, unsavedMore, undo, edit, expire }
+        var sequences = 0
+        func explore(_ data: Wblock_Data_AppData, _ saved: SiteFix?, _ expected: Wblock_Data_AppData?, _ depth: Int) {
+            guard depth > 0 else { sequences += 1; return }
+            for step in Step.allCases {
+                var data = data, saved = saved, expected = expected
+                switch step {
+                case .tap, .interruptedTap:
+                    // `expected` is kept apart from the rules under test: only undo, an edit or expiry may end it.
+                    expected = expected ?? data
+                    if var next = SiteFix.starting(for: host, in: data, cosmeticSites: .all, saved: saved, defaultLists: ["default"]) {
+                        next.clear(from: &data, host: host)
+                        next.finished = step == .tap
+                        saved = next
+                    }
+                case .more, .unsavedMore:
+                    if var next = SiteFix.continuing(for: host, in: data, cosmeticSites: .all, saved: saved, defaultLists: ["default"]) {
+                        // The record is saved first, so a crash can leave it ahead of the settings.
+                        if step == .more { next.clear(from: &data, host: host); next.finished = true }
+                        saved = next
+                    }
+                case .undo:
+                    if let active = SiteFix.active(saved, for: host, in: data, cosmeticSites: .all) {
+                        active.restore(to: &data, host: host)
+                        check(expected.map { comparable($0) == comparable(data) } == true, "undo returned something else")
+                        saved = nil; expected = nil
+                    }
+                case .edit:
+                    // Editing after a finished fix ends its undo; an interrupted one still owes what it removed.
+                    if !data.whitelist.filterDisabledSites.contains(host) { data.whitelist.filterDisabledSites.append(host) }
+                    if saved?.finished == true {
+                        expected = nil
+                    } else if saved != nil, var owed = expected {
+                        owed.whitelist.filterDisabledSites = Set(owed.whitelist.filterDisabledSites).union([host]).sorted()
+                        expected = owed
+                    }
+                case .expire:
+                    saved = nil; expected = nil
+                }
+                explore(data, saved, expected, depth - 1)
+            }
+        }
+        var start = Wblock_Data_AppData()
+        start.whitelist.userScriptsDisabledSites = [host]
+        for (id, sites) in [("default", []), ("extra", ["other.test"]), ("extra-off", [host])] {
+            start.filterLists.append(.with { $0.id = id; $0.isSelected = true; $0.excludedSites = sites })
+        }
+        explore(start, nil, nil, 6)
+        check(sequences == 117649, "explored \(sequences) sequences")
+
+        // Extra lists wait for the second step, unless they are all there is to change.
+        let known: Set<String> = ["default"]
+        func begin(_ data: Wblock_Data_AppData, _ defaults: Set<String>?) -> SiteFix? {
+            SiteFix.starting(for: host, in: data, cosmeticSites: .all, saved: nil, defaultLists: defaults)
+        }
+        var first = begin(start, known)!
+        check(first.listsTurnedOff.isEmpty && !first.scriptsOff.isEmpty, "custom settings go first")
+        var stepped = start
+        first.clear(from: &stepped, host: host); first.finished = true
+        guard let second = SiteFix.continuing(for: host, in: stepped, cosmeticSites: .all, saved: first, defaultLists: known) else {
+            check(false, "extra lists are the next step"); return
+        }
+        second.clear(from: &stepped, host: host)
+        check(second.listsTurnedOff == ["extra", "extra-off"] && stepped.filterLists.map(\.excludedSites) == [[], [host, "other.test"], [host]],
+              "only extra lists go off, and only here")
+        check(SiteFix.active(second, for: host, in: stepped, cosmeticSites: .all) == second
+              && SiteFix.continuing(for: host, in: stepped, cosmeticSites: .all, saved: second, defaultLists: known) == nil, "then there is nothing left but a report")
+        var plain = Wblock_Data_AppData(); plain.filterLists = [start.filterLists[0], start.filterLists[1]]
+        check(begin(plain, known)?.listsTurnedOff == ["extra"] && begin(plain, nil)?.isEmpty == true, "with nothing else to change they go off at once, if the app said which are extra")
+        plain.filterLists[1].isSelected = false
+        check(begin(plain, known)?.isEmpty == true, "lists that aren't enabled are left alone")
+        plain.filterLists[1].isSelected = true; plain.filterLists[1].onlySelectedSites = true
+        check(begin(plain, known)?.isEmpty == true, "a list limited to other sites isn't running here")
+        withDefaultsSuite("default-lists") { _, defaults in
+            let id = UUID()
+            check(DefaultFilterLists.published(defaults: defaults) == nil, "unknown before the app publishes")
+            DefaultFilterLists.publish([id], defaults: defaults)
+            check(DefaultFilterLists.published(defaults: defaults) == [id.uuidString], "published ids match stored ones")
+        }
+
+        // Storage: one entry per site, gone after an hour or when the clock moves back.
+        withDefaultsSuite("site-fix") { _, defaults in
+            let now = Date()
+            var stored = fix; stored.startedAt = now
+            SiteFix.save(stored, for: host, defaults: defaults, now: now)
+            check(SiteFix.saved(for: host, defaults: defaults, now: now.addingTimeInterval(3599))?.lists == fix.lists
+                  && SiteFix.saved(for: "other.test", defaults: defaults, now: now) == nil, "saved for its site")
+            check(SiteFix.saved(for: host, defaults: defaults, now: now.addingTimeInterval(3600)) == nil
+                  && SiteFix.saved(for: host, defaults: defaults, now: now.addingTimeInterval(-60)) == nil, "expires")
+            SiteFix.save(nil, for: "other.test", defaults: defaults, now: now.addingTimeInterval(3600))
+            check(defaults.data(forKey: "wblock.siteFixes") == nil, "expired fixes are dropped from disk")
+        }
+
+        // The atomic write the handler uses survives a reload.
+        try await withTempDir("site-fix") { directory in
+            let manager = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: directory)
+            await manager.loadData()
+            _ = await manager.setAllSiteComponentsDisabled(true, onHost: "shop.test")
+            let live = SiteFix(capturing: host, in: manager.appData, cosmeticSites: .all)
+            check(await manager.updateDataImmediately { live.clear(from: &$0, host: host) }, "fix saved")
+            let reloaded = ProtobufDataManager.makeIsolatedForTesting(dataDirectoryURL: directory)
+            await reloaded.loadData()
+            check(!HostMatcher.isHostDisabled(host: host, disabledSites: reloaded.filterDisabledSites) && !reloaded.areUserScriptsDisabled(onHost: host), "fix persisted")
+            check(await reloaded.updateDataImmediately { live.restore(to: &$0, host: host) }
+                  && reloaded.filterDisabledSites == ["shop.test"] && reloaded.areUserScriptsDisabled(onHost: host), "undo persisted")
+        }
+    }
+
+    private static func testSiteReport() {
+        let lists = [
+            FilterList(name: "Ads + Trackers", url: URL(string: "https://a.test/1.txt")!, category: .ads, isSelected: true),
+            FilterList(name: "Off", url: URL(string: "https://a.test/2.txt")!, category: .ads, isSelected: false),
+            FilterList(name: "My Secret List", url: URL(string: "https://a.test/3.txt")!, category: .custom, isCustom: true, isSelected: true),
+        ]
+        func values(_ host: String?) -> (url: String, items: [String: String]) {
+            let url = SiteReport.url(host: host, lists: lists, system: "iOS 27.2", version: "4.0.3 (1)")!
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return (url.absoluteString, Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }))
+        }
+        let report = values("shop.test")
+        check(report.items["template"] == "bug-report.yml" && report.items["title"] == "[BUG] shop.test isn't working"
+              && report.items["environment"] == "- OS: iOS 27.2\n- wBlock Version: 4.0.3 (1)", "report fields")
+        check(report.items["additional-context"]?.contains("Enabled lists: Ads + Trackers\nLists I added: 1") == true
+              && !report.url.contains("Secret") && !report.url.contains("+"), "added lists are counted, never named")
+        check(!values(nil).url.contains("shop.test"), "a private window's site is left out")
+        let tried = SiteReport.url(host: "shop.test", lists: lists, extraListsOff: true, system: "iOS", version: "4")?.absoluteString.removingPercentEncoding
+        check(tried?.contains("Lists beyond the defaults were off on this site.") == true, "the report says the defaults were tried")
     }
 
     private static func testAdGuardExtraHostManifest() async throws {

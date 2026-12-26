@@ -183,7 +183,7 @@
     try {
       if (expectedOrigin && location.origin !== expectedOrigin) return '';
       if (warm === null) {
-        try { localStorage.removeItem('__wblock_scriptlets_v1'); } catch (_) {}
+        try { if (localStorage.getItem('__wblock_scriptlets_v1') !== null) localStorage.removeItem('__wblock_scriptlets_v1'); } catch (_) {}
       } else if (warm && Array.isArray(warm.calls)) {
         try { localStorage.setItem('__wblock_scriptlets_v1', JSON.stringify(warm)); } catch (_) {}
       }
@@ -243,13 +243,16 @@
       return executeInFrame({ target, world: 'MAIN', injectImmediately: true, func, args: [{ name, args, engine: 'extension', version: '', verbose: false }, args] });
     }));
   };
-  const runScriptlets = async (target, calls, url, hostWide = false, incognito = false) => {
+  const runScriptlets = async (target, calls, url, config = null, incognito = false) => {
     const adguard = calls.filter(([name]) => name.startsWith(ADGUARD_PREFIX));
     const ubo = adguard.length > 0 ? calls.filter(([name]) => !name.startsWith(ADGUARD_PREFIX)) : calls;
     const expectedOrigin = httpOrigin(url) || '';
     const isTopFrame = Array.isArray(target?.frameIds) && target.frameIds.length === 1 && target.frameIds[0] === 0;
+    const hostWide = config?.scriptlets_host_wide === true;
+    const warmSource = Array.isArray(config?.scriptlets) ? config.scriptlets : calls;
+    const genericSet = config?.generic_scriptlets?.length ? new Set(config.generic_scriptlets) : null;
     const warmCalls = isTopFrame && !incognito
-      ? ubo.filter(([name]) => typeof name === 'string' && name && !name.startsWith('trusted-'))
+      ? warmSource.filter(([name], i) => typeof name === 'string' && name && !name.startsWith(ADGUARD_PREFIX) && !name.startsWith('trusted-') && !genericSet?.has(i))
       : [];
     const warmRegistration = isTopFrame && !incognito && url ? syncWarmScriptlets(url, warmCalls) : null;
     const pending = adguard.map(async call => ((await runAdguardCalls(target, [call], expectedOrigin))[0] ? [] : [call]));
@@ -359,7 +362,7 @@
     const partitioned = partitionProcedural(procedural);
     if (frameId === 0 && !incognito && url) syncWarmProcedural(url, partitioned.isolated);
     const pending = [
-      runScriptlets(target, configuration.scriptlets || [], url, configuration.scriptlets_host_wide === true, incognito)
+      runScriptlets(target, configuration.scriptlets || [], url, configuration, incognito)
     ];
     // WebKit insertCSS with non-zero frameIds leaks user stylesheets into the top frame (WebKit bug 262491),
     // defeating top-frame #@# exceptions when third-party iframes load. Subframes apply styles in-frame instead.
@@ -1276,7 +1279,7 @@
   const isRegisteredScriptCurrent = (existing, active, spec, checkRuntime = false) => (!active ? !existing : Boolean(
     existing && sameStringList(existing.js, spec.js) && sameStringList(existing.matches, spec.matches)
     && sameStringList(existing.excludeMatches, spec.excludeMatches)
-    && (!checkRuntime || (existing.world === spec.world && existing.allFrames === spec.allFrames && existing.runAt === spec.runAt))
+    && (!checkRuntime || ((existing.world ?? "ISOLATED") === spec.world && existing.allFrames === spec.allFrames && existing.runAt === spec.runAt))
   ));
   const reRegisterUserscriptsScript = () => {
     if (!canRegisterNoAutoplay || userScriptsActiveState !== true) return Promise.resolve(false);
@@ -1318,7 +1321,6 @@
         : REDIRECT_GUARD_DEFAULT_MATCHES;
       const redirectGuardActive = response.redirectGuardActive === true && redirectGuardMatches.length > 0
         && !redirectGuardMatches.includes("<all_urls>")
-        && redirectGuardExcludedHosts.length <= ZAPPER_MAX_EXPLICIT_HOSTS
         && redirectGuardExcludedHosts.every(zapperMatchPatternForHost);
       const redirectGuardExcludeMatches = [
         ...CLOUDFLARE_CHALLENGE_EXCLUDES, ...REDIRECT_GUARD_DEFAULT_EXCLUDES,
@@ -1387,7 +1389,7 @@
           }
         }
         const existingRG = byId.get(REDIRECT_GUARD_SCRIPT_ID);
-        const rgSpec = { id: REDIRECT_GUARD_SCRIPT_ID, js: ["redirect-guard.js"], matches: redirectGuardMatches, excludeMatches: redirectGuardExcludeMatches, allFrames: false, runAt: "document_start", world: "MAIN" };
+        const rgSpec = { id: REDIRECT_GUARD_SCRIPT_ID, js: ["redirect-guard.js"], matches: redirectGuardMatches, excludeMatches: redirectGuardExcludeMatches, allFrames: false, runAt: "document_start", world: "ISOLATED" };
         if ((reRegister && redirectGuardActive) || !isRegisteredScriptCurrent(existingRG, redirectGuardActive, rgSpec, true)) {
           if (existingRG) await browser.scripting.unregisterContentScripts({ ids: [REDIRECT_GUARD_SCRIPT_ID] }).catch(() => {});
           if (redirectGuardActive) {
@@ -1960,7 +1962,7 @@
     "getSiteFilterLists", "setSiteFilterCategoryState", "setSiteFilterListState",
     "getSiteCosmeticFilteringState", "setSiteCosmeticFilteringState",
     "getPageUserScripts", "setUserScriptSiteDisabledState", "getNoAutoplayState",
-    "setNoAutoplaySiteAllowed", "setNoAutoplayEnabled",
+    "setNoAutoplaySiteAllowed", "setNoAutoplayEnabled", "setSiteFix", "getSiteReportURL",
     "getVideoSnifferState", "setVideoSnifferEnabled", "setVideoLongPressEnabled", "enqueueVideoDownload"
   ]);
   const FRAME_ACTIONS = new Set([
@@ -2033,18 +2035,18 @@
         sendError = error;
       }
       // Run cache/warm/script invalidation even after a native timeout because the write may already have committed.
-      if (/^setNoAutoplay/.test(na) || na === "setAllSiteComponentsDisabled") await syncNoAutoplayScripts(true);
+      if (/^setNoAutoplay/.test(na) || na === "setAllSiteComponentsDisabled" || na === "setSiteFix") await syncNoAutoplayScripts(true);
       if (na === "setVideoSnifferEnabled" || na === "setVideoLongPressEnabled") {
         if (response && typeof response.longPressEnabled === "boolean") {
           videoLongPressEnabledState = response.longPressEnabled;
         }
         await syncVideoSnifferScripts(true, response ? Promise.resolve({ response, fromStartup: false }) : null);
       }
-      if (["setSiteDisabledState", "setSiteFilterDisabledState", "setAllSiteComponentsDisabled"].includes(na)) {
+      if (["setSiteDisabledState", "setSiteFilterDisabledState", "setAllSiteComponentsDisabled", "setSiteFix"].includes(na)) {
         await clearWarmScriptlets();
         await clearWarmProcedural();
       }
-      if (na === "setSiteCosmeticFilteringState") {
+      if (na === "setSiteCosmeticFilteringState" || na === "setSiteFix") {
         configurationGeneration += 1;
         cache.clear();
         dynamicMutationEpoch += 1;
@@ -2069,7 +2071,7 @@
         && pauseReply?.paused === false;
       if (resumeCompleted) sawPausedBlocking = false;
       if (resumeCompleted || ["syncZapperRules", "setSiteZapperDisabled", "pauseBlocking", "resumeBlocking",
-        "setAllSiteComponentsDisabled", "setSiteDisabledState", "setUserScriptsSiteDisabled", "setUserScriptSiteDisabledState"].includes(na)) {
+        "setAllSiteComponentsDisabled", "setSiteDisabledState", "setUserScriptsSiteDisabled", "setUserScriptSiteDisabledState", "setSiteFix"].includes(na)) {
         await syncDynamicContentScripts(true);
       }
       return sendError ? { ok: false, error: errMsg(sendError) } : { ok: true, response };
@@ -2092,6 +2094,13 @@
       const height = network.expensive ? prefs.youtubeMobile : prefs.youtubeWifi;
       if (height) await browser.scripting.executeScript({ target: { tabId: sender.tab.id, frameIds: [0] }, world: 'MAIN', func: applyYouTubeQuality, args: [height] }).catch(() => {});
       return;
+    }
+    if (action === "wblock:alwaysAllowRedirects") {
+      const host = sender?.tab && sender.frameId === 0 ? frameHttpHost(sender) : "";
+      if (!host) return { ok: false };
+      const response = await sendPriorityNativeMessage({ action: "alwaysAllowRedirects", host });
+      await syncDynamicContentScripts(true);
+      return { ok: response?.ok === true };
     }
     if (action === "wblock:noAutoplay:injectGate") {
       const tabId = sender?.tab?.id;
@@ -3143,8 +3152,7 @@
       const exact = cacheKey(sender.url, topUrl);
       const cachedConfig = cache.get(exact) || (hostKey(sender.url, topUrl) && cache.get(hostKey(sender.url, topUrl)));
       const failedScriptlets = await runScriptlets(
-        { tabId, frameIds: [sender.frameId] }, items, sender.url,
-        cachedConfig?.scriptlets_host_wide === true, sender.tab?.incognito === true
+        { tabId, frameIds: [sender.frameId] }, items, sender.url, cachedConfig, sender.tab?.incognito === true
       );
       return { injected: failedScriptlets.length === 0, failedScriptlets };
     }
@@ -3742,6 +3750,7 @@
     }
   };
   const DNR_REJECTED_RULE_RETRIES = 16;
+  const DNR_LOAD_RETRIES = 5;
   const DNR_ASCII_CONDITION_KEYS = ["urlFilter", "regexFilter", "domains", "excludedDomains", "requestDomains", "excludedRequestDomains", "initiatorDomains", "excludedInitiatorDomains"];
   const isASCII = s => typeof s === "string" && !/[^\x00-\x7f]/.test(s);
   const hasASCIICondition = rule => {
@@ -3995,7 +4004,7 @@
     }
     const installBatch = async (batchRules, removeRuleIds, { failClosedAllows = false } = {}) => {
       const rejectedIds = [];
-      let rejections = 0, lastRejectError = "";
+      let rejections = 0, loadFailures = 0, lastRejectError = "";
       const halveActions = message => {
         const allows = batchRules.filter(r => r.action?.type === "allow");
         const actions = batchRules.filter(r => r.action?.type !== "allow");
@@ -4005,6 +4014,10 @@
       while (batchRules.length || removeRuleIds) {
         try {
           await dnr.updateDynamicRules({ ...(removeRuleIds && { removeRuleIds }), addRules: batchRules });
+          // Safari can report success after failing to compile the rules and rolling them back.
+          if (batchRules.length && !(await getDynamicRuleById(dnr, batchRules[batchRules.length - 1].id))) {
+            throw new Error("Unable to load declarativeNetRequest rules (rolled back)");
+          }
           break;
         } catch (error) {
           const message = errMsg(error);
@@ -4019,6 +4032,10 @@
             if (++rejections > DNR_REJECTED_RULE_RETRIES && batchRules.some(r => r.action?.type !== "allow")) halveActions(message);
           } else if (/quota|limit|maximum|too many|compiled rule/i.test(message) && batchRules.length) {
             halveActions(message);
+          } else if (/unable to load declarativeNetRequest/i.test(message) && batchRules.length && ++loadFailures <= DNR_LOAD_RETRIES) {
+            // Retry the full set once, then shrink it. If even a small set fails, the rules aren't the problem.
+            if (loadFailures > 1) halveActions(message);
+            if (!batchRules.length) throw error;
           } else {
             logDroppedDNRRules("dnr_rule_rejected", rejectedIds, { error: lastRejectError });
             throw error;
@@ -4142,7 +4159,9 @@
         {
           id: ZAP_MENU_ID,
           title: browser.i18n?.getMessage?.("context_menu_zap_element") || "Element Zapper",
-          contexts: ["page", "link", "image", "video", "audio", "frame"],
+          // Right-clicking text selects the word, so without "selection" the item seems to
+          // come and go. Safari may list it twice in text boxes; that is the lesser problem.
+          contexts: ["page", "selection", "link", "image", "video", "audio", "frame"],
           documentUrlPatterns: ["http://*/*", "https://*/*"]
         },
         {

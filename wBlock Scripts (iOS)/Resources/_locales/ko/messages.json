@@ -359,6 +359,61 @@
   "zapper_button_show_panel": {
     "message": "Element Zapper 표시"
   },
+  "popup_site_overrides": {
+    "message": "사이트 재정의"
+  },
+  "popup_category_ads": {
+    "message": "광고"
+  },
+  "popup_category_privacy": {
+    "message": "개인정보 보호"
+  },
+  "popup_category_security": {
+    "message": "보안"
+  },
+  "popup_category_multipurpose": {
+    "message": "다목적"
+  },
+  "popup_category_annoyances": {
+    "message": "방해 요소"
+  },
+  "popup_category_regional": {
+    "message": "지역"
+  },
+  "popup_category_experimental": {
+    "message": "실험적 기능"
+  },
+  "popup_category_custom": {
+    "message": "사용자 지정"
+  },
+  "popup_fix_site": {
+    "message": "이 사이트 문제 해결",
+    "description": "Button that puts the current site back on the default settings and reloads it."
+  },
+  "popup_fixing_site": {
+    "message": "해결 중…",
+    "description": "Shown while the site fix runs."
+  },
+  "popup_fix_done": {
+    "message": "사이트를 재설정했습니다",
+    "description": "Shown after the site was put back on the default settings."
+  },
+  "popup_fix_reloaded": {
+    "message": "페이지를 다시 불러왔습니다",
+    "description": "Shown when the site had no custom settings, so only the page was reloaded."
+  },
+  "popup_fix_undo": {
+    "message": "실행 취소",
+    "description": "Reverts the site fix."
+  },
+  "popup_fix_report": {
+    "message": "여전히 작동하지 않나요?",
+    "description": "Opens a prefilled bug report when the site fix did not help."
+  },
+  "popup_fix_finish": {
+    "message": "wBlock을 열어 완료",
+    "description": "Opens the app so Safari picks up the site fix."
+  },
   "popup_video_downloader": {
     "message": "Video Downloader",
     "description": "Section title for video sniffing and downloading in the popup."

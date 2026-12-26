@@ -175,7 +175,9 @@ private struct StoredTargetSourceRuleProvenance: Codable, Equatable {
     // 26: block Admiral's rotated truescuba.com CDN, disable uBlock's broad .mp4 media redirect on tubitv.com for Safari native HLS fMP4 playback, and restore Paramount+ Google DAI compatibility rules (#1278).
     // 27: hide Generation-NT's reserved-height GAM ad slots via native Content Blocker CSS so SFSafariViewController leaves no blank gaps (#1281).
     // 28: prevent Heise's Kameleoon anti-flicker stylesheet from holding visibility: hidden across Safari Reader detection when EasyPrivacy blocks kameleoon.eu (#1284).
-    public static let embeddedCompatibilityRulesVersion = "28"
+    // 29: block XVideos / XNXX rotating-domain VAST video ads and PopUnder/interstitial popups (including Private Mode) natively and via scriptlets.
+    // 30: block Tubi's ad-break requests, lost when the defaults moved from AdGuard Base to uBlock's lists.
+    public static let embeddedCompatibilityRulesVersion = "31"
     /// The engine and Safari level outputs are compiled for; see SafariVersionDetection.
     public static var compilerIdentity: String { SafariVersionDetection.compilerIdentity }
     public static var upgradeSignature: String {
@@ -233,6 +235,9 @@ open.spotify.com#%#//scriptlet('trusted-spotify-ad-media')
 /widget/pagead.js$script
 ##.adbox.banner_ads.adsbox
 
+! Kurashiru's inline recovery handler runs when AdGuard Base blocks the SDK.
+kurashiru.com#%#window.addEventListener('error', e => { if (e.target instanceof HTMLScriptElement && e.target.src === 'https://html-load.com/sdk.js') e.stopPropagation(); }, true);
+
 ! Urban Dictionary AdShield compatibility
 ! Keep the loader sentinel: suppressing eval outright triggers a reporting-page redirect.
 ||html-load.com^$script,domain=urbandictionary.com
@@ -270,6 +275,11 @@ cbs.com##+js(json-prune, freeWheelAds)
 @@||tubi.video^$media,domain=tubitv.com
 @@||cdn.adrise.tv/js/ads.js$domain=tubitv.com
 tubitv.com#%#//scriptlet('prevent-fetch', 'adrise.tv/js/ads.js')
+! Ad breaks: refuse the ad-server requests and drop ad items from any response that gets through (from AdGuard Base).
+||rainmaker.production-public.tubi.io/*/WEB?app_id=tubitv*&pub_id=*&*vpaid_enabled=
+||rainmaker4.production-public.tubi.io/*/WEB?app_id=tubitv*&pub_id=*&*vpaid_enabled=
+||tubi.io/api/v*/ad_override?
+tubitv.com#%#//scriptlet('trusted-json-set', 'Promise.resolve', '$.items[?(@.ad_id)]', '$remove$', '', 'arg:0')
 
 ! Paramount+ Google DAI playback compatibility (from AdGuard Base for wBlock 4.0's uBO/EasyList defaults, #1278).
 @@||imasdk.googleapis.com/js/sdkloader/ima3_dai.js$domain=cbs.com|paramountplus.com|history.com
@@ -288,9 +298,18 @@ pornhub.*###mobileContainer > .noBottom:has(> .adsbytrafficjunky):remove()
 ! The boxes around its ad slots, which keep a "Remove Ads" strip and their size.
 pornhub.*##div:has(> ins.adsbytrafficjunky)
 
-! XVideos / XNXX mobile top ad container (not covered by upstream default lists)
+! XVideos / XNXX mobile top ad container, in-video VAST ads, and PopUnder/interstitial popups.
+! Native Content Blocker rules cover rotating excld domains and Private Mode before JS runs;
+! scriptlets disable the bundled PopUnder loader and HTML5Player video ads even if injected late.
 xnxx.*,xvideos.*###content-ad-top-zone-contener
 xnxx.*,xvideos.*###content-ad-top-zone
+/v1/vast.php?$domain=xnxx.*|xnxx-ru.com|xvideos.*|xvideos2.*|xv-ru.com
+*/capping-manager/*$xmlhttprequest,domain=xnxx.*|xnxx-ru.com|xvideos.*|xvideos2.*|xv-ru.com
+/venor.php?$domain=xnxx.*|xnxx-ru.com|xvideos.*|xvideos2.*|xv-ru.com
+||a.opoxv.com/popunder1000.js$script
+xnxx.*,xnxx-ru.com,xvideos.*,xvideos2.*,xv-ru.com#%#//scriptlet('set-constant', 'xv.conf.dyn.pps', 'false')
+xnxx.*,xnxx-ru.com,xvideos.*,xvideos2.*,xv-ru.com#%#//scriptlet('set-constant', 'xv.sda.pp.bNotCtaClick', 'true')
+xnxx.*,xnxx-ru.com,xvideos.*,xvideos2.*,xv-ru.com#%#//scriptlet('set-constant', 'html5player.disableVideoAds', 'true')
 
 ! Generation-NT reserves 250px min-height on inline GAM ad slots before gpt.js loads (#1281).
 ! Collapse them with native Content Blocker CSS so SFSafariViewController (no Web Extension GPT shim) leaves no blank gaps.
@@ -2449,7 +2468,7 @@ web.facebook.com,www.facebook.com,m.facebook.com##+js(trusted-prevent-dom-bypass
         for (filter, url) in available {
             let fileKey = CompilationScope.reading("list-file-key|\(url.path)") { WBEngine.Plan.fileKey(url.path) }
             var entry: [String: Any] = [
-                "id": filter.id.uuidString, "path": url.path, "trusted": filter.isTrustedSource,
+                "id": filter.id.uuidString, "path": url.path, "trusted": filter.isTrustedSource, "blocks_pages": filter.isCustom,
                 "scope": ["exclude": FilterListSiteExclusion.normalizedDomains(from: filter.appliedExcludedSites),
                           "only": filter.appliedSelectedSites.map { FilterListSiteExclusion.normalizedDomains(from: $0) } as Any? ?? NSNull()]
             ]

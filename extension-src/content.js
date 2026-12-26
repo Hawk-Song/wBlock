@@ -93,8 +93,10 @@
     ];
     if (rules.length === 0) return;
     let styleEl = null;
+    let scheduled = false;
     const emitted = new Set();
     const sync = () => {
+      scheduled = false;
       const host = document.head || document.documentElement;
       if (!host) return;
       let cssChanged = false;
@@ -103,7 +105,9 @@
         let matched = [];
         try { matched = document.querySelectorAll(rules[i].selector); } catch (_) { continue; }
         for (let j = 0; j < matched.length; j += 1) {
-          if (typeof matched[j].setAttribute === 'function') matched[j].setAttribute(attr, '1');
+          if (typeof matched[j].setAttribute === 'function' && matched[j].getAttribute?.(attr) !== '1') {
+            matched[j].setAttribute(attr, '1');
+          }
         }
         if (matched.length > 0 && !emitted.has(i)) {
           emitted.add(i);
@@ -122,9 +126,22 @@
         return `${r.prefix}[data-wblock-r-${i}="1"]${r.pseudo} { ${r.decl} }${r.suffix}`;
       }).join('\n');
     };
+    const schedule = () => {
+      if (scheduled) return;
+      scheduled = true;
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(sync);
+      else setTimeout(sync, 16);
+    };
+    const hasAddedElement = records => records.some(r => {
+      for (let i = 0, len = r.addedNodes?.length || 0; i < len; i += 1) {
+        if (r.addedNodes[i].nodeType === 1 && r.addedNodes[i] !== styleEl) return true;
+      }
+      return false;
+    });
     sync();
     if (typeof MutationObserver === 'function' && (document.documentElement || document)) {
-      new MutationObserver(sync).observe(document.documentElement || document, { childList: true, subtree: true });
+      new MutationObserver(records => { if (hasAddedElement(records)) schedule(); })
+        .observe(document.documentElement || document, { childList: true, subtree: true });
     }
   };
   const applyConfiguration = configuration => {
@@ -205,7 +222,7 @@
       }
       return;
     }
-    if (window.top === window && /(^|\.)youtube\.com$/.test(window.location.hostname)) {
+    if (window.top === window && /(^|\.)youtube\.com$/.test(window.location.hostname) && window.location.hostname !== 'music.youtube.com') {
       const requestQuality = () => { void browser.runtime.sendMessage({ action: 'wblock:youtubeQuality' }).catch(() => {}); };
       document.addEventListener('playing', event => { if (event.target.matches?.('video.html5-main-video')) requestQuality(); }, true);
       document.addEventListener('yt-navigate-finish', requestQuality);

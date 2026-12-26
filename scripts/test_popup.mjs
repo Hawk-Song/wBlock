@@ -40,8 +40,8 @@ const basePopupState = (overrides = {}) => ({
   ...overrides,
 });
 
-async function createPopup({ os = "mac", search = "", tabsQuery, tabsGet, tabSendMessage, runtimeSendMessage, sendNativeMessage = async () => { throw new Error("Native messaging is unavailable in the popup"); } } = {}) {
-  const timers = createFakeTimers(), elements = new Map(), storage = new Map(), idbDatabases = new Map(), deletedDbs = [], docListeners = new Map(), tabListeners = { activated: [], updated: [] }, reloads = [];
+async function createPopup({ os = "mac", getMessage = () => "", search = "", tabsQuery, tabsGet, tabSendMessage, runtimeSendMessage, sendNativeMessage = async () => { throw new Error("Native messaging is unavailable in the popup"); } } = {}) {
+  const timers = createFakeTimers(), elements = new Map(), storage = new Map(), idbDatabases = new Map(), deletedDbs = [], docListeners = new Map(), tabListeners = { activated: [], updated: [] }, reloads = [], openedURLs = [];
   const getEl = (id) => elements.get(id) || elements.set(id, makeFakeElement("div", id)).get(id);
   for (const id of POPUP_IDS) {
     const el = makeFakeElement(INPUT_IDS.has(id) ? "input" : BUTTON_IDS.has(id) ? "button" : "div", id);
@@ -77,11 +77,11 @@ async function createPopup({ os = "mac", search = "", tabsQuery, tabsGet, tabSen
     },
   };
   const browser = {
-    i18n: { getMessage: () => "" },
+    i18n: { getMessage },
     runtime: { getPlatformInfo: async () => ({ os }), sendMessage: runtimeSendMessage, sendNativeMessage },
     tabs: {
       query: tabsQuery, get: tabsGet, sendMessage: tabSendMessage,
-      reload: async (tabId, options) => { reloads.push({ tabId, options }); }, update: async () => {},
+      reload: async (tabId, options) => { reloads.push({ tabId, options }); }, update: async () => {}, create: async ({ url }) => { openedURLs.push(url); },
       onActivated: { addListener: (fn) => tabListeners.activated.push(fn) },
       onUpdated: { addListener: (fn) => tabListeners.updated.push(fn) },
     },
@@ -110,6 +110,7 @@ async function createPopup({ os = "mac", search = "", tabsQuery, tabsGet, tabSen
       },
       addEventListener: (type, fn) => { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
     },
+    Option: function Option(text, value) { return Object.assign(makeFakeElement("option"), { textContent: text, value }); },
     CSS: { supports: () => os === "ios" },
     navigator: os === "ios" ? { userAgent: "Mobile Safari", maxTouchPoints: 5 } : { userAgent: "Mac", platform: "MacIntel", maxTouchPoints: 0 },
     innerWidth: os === "ios" ? 390 : 400, innerHeight: 640,
@@ -131,7 +132,7 @@ async function createPopup({ os = "mac", search = "", tabsQuery, tabsGet, tabSen
     for (let i = 0; i < 20 && !done; i += 1) await timers.advance(100);
     return p;
   };
-  return { sandbox, elements, storage, idbDatabases, deletedDbs, docListeners, tabListeners, reloads, timers, advance, refresh };
+  return { sandbox, elements, storage, idbDatabases, deletedDbs, docListeners, tabListeners, reloads, openedURLs, timers, advance, refresh };
 }
 
 // 1. Tab targeting across Safari profiles & Private Browsing windows (#1113)
@@ -687,6 +688,192 @@ async function createPopup({ os = "mac", search = "", tabsQuery, tabsGet, tabSen
       && zapperRules.includes("#zapped-ad") && elements.get("zapper-count").textContent === "1"
       && !storage.has("wblock.zapperPendingFallback.v1")
       && insertedCss.some((c) => c.origin === "USER" && c.css.includes("#zapped-ad")));
+}
+
+{
+  const directionFor = async (locale) => {
+    const messages = JSON.parse(fs.readFileSync(path.join(resDir, "_locales", locale, "messages.json"), "utf8"));
+    const tab = { id: 1, url: "https://example.com/", active: true, windowId: 1 };
+    const { sandbox } = await createPopup({
+      getMessage: (key) => messages[key]?.message ?? "",
+      tabsQuery: async () => [tab], tabsGet: async () => tab, tabSendMessage: async () => ({ ok: true, protocol: "https:", host: "example.com" }),
+      runtimeSendMessage: async (msg) => msg?.action === "wblock:popup:nativeMessage" ? { ok: true, response: basePopupState() } : { ok: true, commands: [] },
+    });
+    return sandbox.document.documentElement.dir || "ltr";
+  };
+  const directions = await Promise.all(["en", "ja", "ar", "fa"].map(directionFor));
+  check("popup lays out right to left only in Arabic and Persian", directions.join() === "ltr,ltr,rtl,rtl", directions.join());
+}
+
+{
+  const qualityHiddenOn = async (host) => {
+    const tab = { id: 1, url: `https://${host}/`, active: true, windowId: 1 };
+    const { sandbox, elements } = await createPopup({
+      tabsQuery: async () => [tab], tabsGet: async () => tab, tabSendMessage: async () => ({ ok: true, protocol: "https:", host }),
+      runtimeSendMessage: async (msg) => msg?.action === "wblock:popup:nativeMessage" ? { ok: true, response: { ...basePopupState(), host } } : { ok: true, commands: [] },
+    });
+    return elements.get("youtube-quality")?.hidden ?? sandbox.document.getElementById("youtube-quality").hidden;
+  };
+  const hidden = await Promise.all(["www.youtube.com", "m.youtube.com", "music.youtube.com", "example.com"].map(qualityHiddenOn));
+  check("YouTube video quality shows on YouTube but not on YouTube Music", hidden.join() === "false,false,true,true", hidden.join());
+}
+
+// Fix This Site (#1289): idle, fixing, done. Native owns the outcome.
+{
+  const makeSiteFix = async ({ os = "mac", incognito = false, siteFix = { done: false }, onFix, onZapper, pauseState } = {}) => {
+    const tab = { id: 7, url: "https://shop.example/cart", active: true, windowId: 1, incognito };
+    const state = { siteFix, requests: [], started: 0, updateStates: [] };
+    const ctx = await createPopup({
+      os, tabsQuery: async () => [tab], tabsGet: async () => tab,
+      tabSendMessage: async () => ({ ok: true, protocol: "https:", host: "shop.example" }),
+      runtimeSendMessage: async (msg) => {
+        if (msg?.action === "wblock:filterUpdate:getStatus") return { ok: true, state: state.updateStates.shift() ?? "idle" };
+        if (msg?.action === "wblock:filterUpdate:start") { state.started += 1; return { ok: true, state: "running" }; }
+        if (msg?.action !== "wblock:popup:nativeMessage") return { ok: true, commands: [] };
+        const request = msg.message;
+        state.requests.push(request);
+        if (request.action === "getPopupState") return { ok: true, response: basePopupState({ siteFix: state.siteFix, zapperState: { ok: true, rules: [".promo"], disabled: state.zapperDisabled === true }, ...(pauseState ? { pauseState } : {}) }) };
+        if (request.action === "setSiteFix") return onFix(request, state);
+        if (request.action === "setSiteZapperDisabled") return onZapper(request, state);
+        if (request.action === "getSiteReportURL") return { ok: true, response: { ok: true, url: `https://report.example/?host=${request.host ?? ""}` } };
+        return { ok: true, response: { ok: true } };
+      },
+    });
+    const el = (id) => ctx.elements.get(id) ?? ctx.sandbox.document.getElementById(id);
+    const shown = () => ["site-fix", "site-fix-start", "site-fix-result", "site-fix-undo", "site-fix-open", "site-fix-report"]
+      .filter((id) => !el(id).hidden && !(/open|report/.test(id) && el("site-fix-result").hidden)).map((id) => id.replace(/^site-fix-?/, "") || "row").join();
+    const tap = (id) => el(id).dispatchEvent({ type: "click" });
+    // Safari reports the reload the popover asked for, which refreshes the popover.
+    const pageLoaded = async () => {
+      for (const fn of ctx.tabListeners.updated) fn(tab.id, { status: "complete" }, tab);
+      await ctx.advance();
+    };
+    return { ...ctx, state, el, shown, tap, pageLoaded, fixes: () => state.requests.filter((r) => r.action === "setSiteFix") };
+  };
+  const reply = (state, siteFix, extra = {}) => {
+    state.siteFix = siteFix;
+    state.zapperDisabled = extra.zapperDisabled === true;
+    return { ok: true, response: { ok: true, siteFix, applying: false, zapperDisabled: false, requiresFullApply: false, ...extra } };
+  };
+  const reset = { done: true, changed: true, needsApp: false };
+
+  const gate = deferred();
+  const p = await makeSiteFix({ onFix: async (request, state) => { await gate.promise; return reply(state, request.undo ? { done: false } : reset, { zapperDisabled: !request.undo }); } });
+  const idle = p.shown();
+  p.tap("site-fix-start"); p.tap("site-fix-start");
+  await settle();
+  const fixing = p.shown() === "row,start" && p.el("site-fix-start").disabled && p.el("site-fix-start").textContent === "Fixing…" && p.el("site-enabled-toggle").disabled;
+  gate.resolve();
+  await p.advance();
+  check("Fix This Site sends one request, reloads the page and offers Undo",
+    idle === "row,start" && fixing && p.fixes().length === 1 && p.fixes()[0].host === "shop.example" && p.fixes()[0].undo === false
+      && p.reloads.length === 1 && p.state.started === 0 && p.shown() === "row,result,undo,report" && p.el("site-fix-status").textContent === "Site reset"
+      && !p.el("site-enabled-toggle").disabled, `${idle} | ${fixing} | ${p.shown()}`);
+  check("a fix records the zapper switch it changed",
+    p.idbDatabases.get("wblockZapperState")?.get("sites")?.get("shop.example")?.meta?.disabled === true);
+  p.tap("site-fix-undo");
+  await p.advance();
+  check("Undo reverts, reloads and brings the button back", p.fixes()[1]?.undo === true && p.reloads.length === 2 && p.shown() === "row,start");
+
+  const reopened = await makeSiteFix({ siteFix: reset });
+  check("a reopened popover still offers Undo", reopened.shown() === "row,result,undo,report");
+  reopened.tap("site-fix-report");
+  await reopened.advance();
+  const privateTab = await makeSiteFix({ siteFix: reset, incognito: true });
+  privateTab.tap("site-fix-report");
+  await privateTab.advance();
+  check("the report names the site, except in a private window",
+    reopened.openedURLs[0] === "https://report.example/?host=shop.example" && privateTab.openedURLs[0] === "https://report.example/?host="
+      && !("host" in privateTab.state.requests.find((r) => r.action === "getSiteReportURL")));
+
+  // With extra lists still on, "Still not working?" tries without them before it offers the report.
+  const extra = await makeSiteFix({ siteFix: { ...reset, more: true }, onFix: async (_, state) => reply(state, { ...reset, more: false }) });
+  extra.tap("site-fix-report");
+  await extra.advance();
+  const steppedOnce = extra.fixes().length === 1 && extra.fixes()[0].more === true && extra.fixes()[0].undo === false && extra.openedURLs.length === 0 && extra.reloads.length === 1;
+  extra.tap("site-fix-report");
+  await extra.advance();
+  check("Still not working? turns off extra lists first, then reports", steppedOnce && extra.fixes().length === 1 && extra.openedURLs.length === 1);
+  const extraFailed = await makeSiteFix({ siteFix: { ...reset, more: true }, onFix: async () => ({ ok: true, response: { ok: false, error: "Failed" } }) });
+  extraFailed.tap("site-fix-report");
+  await extraFailed.advance();
+  check("a failed second step says so and keeps Undo", extraFailed.el("error").textContent.length > 0 && extraFailed.shown() === "row,result,undo,report");
+
+  const nothing = { done: true, changed: false, needsApp: false };
+  const plain = await makeSiteFix({ onFix: async (_, state) => { state.updateStates = ["running", "no_change"]; return reply(state, nothing); } });
+  plain.tap("site-fix-start");
+  for (let i = 0; i < 6; i += 1) await plain.advance(500);
+  const plainPhone = await makeSiteFix({ os: "ios", onFix: async (_, state) => reply(state, nothing) });
+  plainPhone.tap("site-fix-start");
+  await plainPhone.advance(2000);
+  check("a site on defaults checks lists on Mac, reloads, and has nothing to undo",
+    plain.state.started === 1 && plainPhone.state.started === 0
+      && [plain, plainPhone].every((x) => x.reloads.length === 1 && x.shown() === "row,result,report" && x.el("site-fix-status").textContent === "Page reloaded"));
+
+  // The Mac app applies in the background; the page reloads only once it has.
+  const applying = await makeSiteFix({ onFix: async (_, state) => { state.updateStates = ["running", "running", "succeeded"]; return reply(state, { ...reset, needsApp: true }, { applying: true, requiresFullApply: true }); } });
+  applying.tap("site-fix-start");
+  await settle();
+  const waited = applying.reloads.length === 0 && applying.shown() === "row,start";
+  applying.state.siteFix = reset;
+  await applying.advance(2000);
+  check("a background apply finishes before the reload", waited && applying.reloads.length === 1 && applying.shown() === "row,result,undo,report");
+
+  const phone = await makeSiteFix({ os: "ios", onFix: async (_, state) => reply(state, { ...reset, needsApp: true }, { requiresFullApply: true }) });
+  phone.tap("site-fix-start");
+  await phone.advance();
+  check("iPhone asks for the app when only the app can finish", phone.shown() === "row,result,undo,open");
+
+  // The Element Zapper switch has the same limit: rules compiled before it was turned off stay until an apply.
+  const switchZapper = async (popup, on) => {
+    popup.el("zapper-enabled-toggle").checked = on;
+    popup.el("zapper-enabled-toggle").dispatchEvent({ type: "change" });
+    await settle();
+  };
+  const zapperReply = (extra, updates = []) => async (request, state) => {
+    state.zapperDisabled = request.disabled; state.updateStates = updates;
+    return { ok: true, response: { ok: true, disabled: request.disabled, ...(request.disabled ? extra : {}) } };
+  };
+  const macZapper = await makeSiteFix({ onZapper: zapperReply({ requiresFullApply: true, applying: true }, ["running", "running", "running", "succeeded"]) });
+  await switchZapper(macZapper, false);
+  const reloadedNow = macZapper.reloads.length === 1 && macZapper.el("error").textContent === "";
+  for (let i = 0; i < 6; i += 1) await macZapper.advance(500);
+  const reloadedAfter = macZapper.reloads.length === 2 && macZapper.el("error").textContent === "";
+  await switchZapper(macZapper, true);
+  await macZapper.advance(500);
+  check("turning the zapper off on Mac reloads now and again once applied; turning it on reloads once",
+    reloadedNow && reloadedAfter && macZapper.reloads.length === 3 && macZapper.state.requests.find((r) => r.action === "setSiteZapperDisabled").apply === true,
+    `${reloadedNow} ${reloadedAfter} ${macZapper.reloads.length}`);
+  const macFailed = await makeSiteFix({ onZapper: zapperReply({ requiresFullApply: true, applying: true }, ["running", "running", "running", "failed"]) });
+  await switchZapper(macFailed, false);
+  for (let i = 0; i < 6; i += 1) await macFailed.advance(500);
+  const phoneZapper = await makeSiteFix({ os: "ios", onZapper: zapperReply({ requiresFullApply: true, applying: false }) });
+  await switchZapper(phoneZapper, false);
+  await phoneZapper.advance();
+  await macFailed.pageLoaded();
+  await phoneZapper.pageLoaded();
+  const noRules = await makeSiteFix({ os: "ios", onZapper: zapperReply({}) });
+  await switchZapper(noRules, false);
+  await noRules.advance();
+  check("turning the zapper off says when only the app can finish",
+    [macFailed, phoneZapper].every((x) => /Open wBlock to finish/.test(x.el("error").textContent) && x.reloads.length === 1)
+      && noRules.el("error").textContent === "" && noRules.reloads.length === 1,
+    [macFailed, phoneZapper, noRules].map((x) => `${x.el("error").textContent}/${x.reloads.length}`).join(" | "));
+
+  const failed = await makeSiteFix({ onFix: async () => ({ ok: true, response: { ok: false, error: "Failed" } }) });
+  failed.tap("site-fix-start");
+  await failed.advance();
+  const lost = await makeSiteFix({ onFix: async (_, state) => { state.siteFix = reset; throw new Error("timed out"); } });
+  lost.tap("site-fix-start");
+  await lost.advance();
+  check("a failed fix says so, and a lost reply trusts what was saved",
+    failed.shown() === "row,start" && failed.el("error").textContent.length > 0 && failed.reloads.length === 0
+      && lost.shown() === "row,result,undo,report" && lost.el("error").textContent === "");
+
+  const all = { paused: true, filtersPaused: true, userScriptsPaused: true, elementZapperPaused: true, resumeAvailable: false };
+  const paused = await makeSiteFix({ pauseState: all });
+  const upgrading = await makeSiteFix({ pauseState: { ...all, paused: false, filtersPaused: false, userScriptsPaused: false, elementZapperPaused: false, needsAppUpgrade: true } });
+  check("the row steps aside while wBlock is paused or waiting for its update", paused.el("site-fix").hidden && upgrading.el("site-fix").hidden);
 }
 
 {

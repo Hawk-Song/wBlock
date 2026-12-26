@@ -308,6 +308,11 @@ struct FilterDownloadsAndValidationSuite {
         let digest = FilterListNormalizedDigest.load(for: filter, containerURL: container)
         expectEqual(digest, DigestSupport.sha256Hex(FilterListContentProcessing.normalizedContent(from: raw)), "digest before expansion")
         expect(!FilterUpdateResponseClassifier.contentDiffers(remoteData: Data(raw.utf8), localData: savedSource, localNormalizedDigest: digest), "unchanged include body")
+        let bomFilter = FilterList(name: "BOM", url: URL(string: "https://primary.example/bom.txt")!, category: .privacy), bomBody = Data("\u{FEFF}! Title: BOM\n||bom.example^\n".utf8)
+        _ = try await publish(bomBody, sourceURL: bomFilter.url, filter: bomFilter)
+        expect(!FilterUpdateResponseClassifier.contentDiffers(
+            remoteData: bomBody, localData: FilterListContentProcessing.localDataForComparison(filter: bomFilter, containerURL: container),
+            localNormalizedDigest: FilterListNormalizedDigest.load(for: bomFilter, containerURL: container)), "unchanged list with a byte-order mark is not an update")
         let savedRevs = PendingFilterUpdateRevisions.load(storeURL: revStore)
         func expectFailedInclude(_ label: String) async {
             do { _ = try await publish(Data("!#include child.txt\n||replacement.example^\n".utf8), sourceURL: sourceURL, filter: processed.filter, etag: "etag-fail"); fail("\(label) must fail") }
@@ -364,6 +369,12 @@ struct FilterDownloadsAndValidationSuite {
             expect(LogErrorDescriber.describe(error).contains("Failed to publish filter:"), "preserves cause")
             expectEqual(try FileManager.default.contentsOfDirectory(atPath: blockedDir.path).filter { $0.hasPrefix(".pending-filter-") && $0.hasSuffix(".txt") }, [], "staged file cleaned up")
         }
+
+        // AdGuard Tracking Protection #1294 is larger than the include expansion budget.
+        let count = IncludeResolver.maxExpandedLines + 1
+        let large = String(repeating: "||tracker.example^\r\n", count: count)
+        let imported = try await publish(Data(large.utf8), sourceURL: sourceURL, filter: filter)
+        expectEqual(imported.filter.sourceRuleCount, count, "plain custom list keeps every rule")
 
         let manyUnsupported = (0..<64).map { "!#unsupported \($0)" }.joined(separator: "\n") + "\n||ok.example^\n"
         expectEqual((try await publish(Data(manyUnsupported.utf8), sourceURL: opt.url, filter: opt)).strippedDirectives.count, FilterDownloadProcessor.maxReportedStrippedDirectives, "caps reported stripped directives")

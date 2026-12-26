@@ -55,6 +55,7 @@
     lastPickAt: 0,
     pressPicked: false,
     candidateElement: null,
+    candidateSelector: null,
     traversalPath: [],
     cleanupFns: [],
     lastPointerX: -1,
@@ -235,10 +236,12 @@
       #${UI_ROOT_ID} .wblock-overflow { display: flex; flex-direction: column; gap: 4px; position: absolute; right: calc(100% + 8px); bottom: 0; min-width: 170px; padding: 4px; border-radius: 14px; background: var(--wb-menu); border: 1px solid var(--wb-line); box-shadow: 0 8px 24px var(--wb-shadow); opacity: 0; transform: scale(0.97); transform-origin: bottom right; transition: opacity var(--dur-fade) var(--ease), transform var(--dur-move) var(--ease); pointer-events: none; }
       #${UI_ROOT_ID} .wblock-overflow.wblock-open { opacity: 1; transform: scale(1); pointer-events: auto; }
       #${UI_ROOT_ID} .wblock-history { display: flex; align-items: center; justify-content: space-between; }
+      #${UI_ROOT_ID}[dir="rtl"] .wblock-history svg { transform: scaleX(-1); }
       #${UI_ROOT_ID} .wblock-rule-form { display: flex; flex-direction: column; gap: 6px; padding: 0; }
       /* iOS zooms the page into a focused field under 16px, so the field is
          16px drawn at 13px to match the panel. */
       #${UI_ROOT_ID} .wblock-rule-form input { all: initial; box-sizing: border-box; width: calc(100% / 0.8125); height: calc(34px / 0.8125); margin: 0 calc(-100% * 0.1875 / 0.8125) calc(34px - 34px / 0.8125) 0; padding: 0 11px; border-radius: 11px; background: var(--wb-fill); color: var(--wb-text); font: 16px -apple-system, system-ui, sans-serif; transform: scale(0.8125); transform-origin: 0 0; cursor: text; -webkit-user-select: text; user-select: text; }
+      #${UI_ROOT_ID} .wblock-rule-form input:not(:placeholder-shown) { direction: ltr; }
       #${UI_ROOT_ID} .wblock-rule-form input:focus-visible { outline: 2px solid AccentColor; outline-offset: -2px; }
       #${UI_ROOT_ID} .wblock-rule-form button { width: 100%; justify-content: center; text-align: center; min-height: 36px; padding: 8px 10px; border-radius: 9px; background: var(--wb-fill); border: 0; font-weight: 600; }
       @media (pointer: coarse) {
@@ -266,6 +269,8 @@
 
     const root = createEl('div', { id: UI_ROOT_ID, tabIndex: -1 });
     root.setAttribute('role', 'dialog');
+    // `all: initial` keeps the page's direction, so follow the panel's own text instead.
+    root.dir = /[\u0590-\u08FF]/.test(t('zapper_button_done')) ? 'rtl' : 'ltr';
     root.setAttribute('aria-label', t('zapper_aria_label', undefined, 'wBlock Element Zapper'));
 
     const grip = createEl('div', { className: 'wblock-grip' });
@@ -572,7 +577,7 @@
     if (event && typeof event.clientX === 'number' && typeof event.clientY === 'number') {
       return { x: event.clientX, y: event.clientY };
     }
-    const touch = event && event.touches && event.touches[0];
+    const touch = event && ((event.touches && event.touches[0]) || (event.changedTouches && event.changedTouches[0]));
     return touch ? { x: touch.clientX, y: touch.clientY } : null;
   }
 
@@ -763,18 +768,20 @@
 
   function syncPanelState() {
     const ready = Boolean(picker.candidateElement);
+    const inPage = ready && picker.candidateElement.isConnected;
     for (const button of [picker.ui.addRuleButton, picker.ui.hideOnceButton]) {
       if (!button) continue;
       button.disabled = !ready;
       button.classList.toggle('wblock-ready', ready);
     }
-    if (picker.ui.parentButton) picker.ui.parentButton.disabled = !ready || isZapperBoundary(picker.candidateElement.parentElement);
-    if (picker.ui.childButton) picker.ui.childButton.disabled = picker.traversalPath.length === 0;
+    if (picker.ui.parentButton) picker.ui.parentButton.disabled = !inPage || isZapperBoundary(picker.candidateElement.parentElement);
+    if (picker.ui.childButton) picker.ui.childButton.disabled = !inPage || picker.traversalPath.length === 0;
     if (picker.ui.clearSelectionButton) picker.ui.clearSelectionButton.disabled = !ready;
   }
 
   function selectCandidate(element, resetPath) {
     picker.candidateElement = element || null;
+    picker.candidateSelector = element ? selectorForElement(element) : null;
     if (resetPath) picker.traversalPath = [];
     if (element) setHighlightForElement(element);
     else clearHighlight();
@@ -783,20 +790,20 @@
 
   function navigateParent() {
     const candidate = picker.candidateElement;
-    if (!candidate || isZapperBoundary(candidate.parentElement)) return;
+    if (!candidate?.isConnected || isZapperBoundary(candidate.parentElement)) return;
     picker.traversalPath.push(candidate);
     selectCandidate(candidate.parentElement, false);
   }
 
   function navigateChild() {
-    if (!picker.traversalPath.length) return;
+    if (!picker.candidateElement?.isConnected || !picker.traversalPath.length) return;
     selectCandidate(picker.traversalPath.pop(), false);
   }
 
   function confirmHide(options = {}) {
     const el = picker.candidateElement;
     if (!el) return;
-    const selector = selectorForElement(el);
+    const selector = el.isConnected ? selectorForElement(el) : picker.candidateSelector;
     selectCandidate(null, true);
     if (!selector) {
       showToast(t('zapper_toast_unable_create_rule', undefined, 'Unable to create a rule for that element.'));
@@ -867,8 +874,11 @@
     focusZapperRoot();
     for (const delay of [0, 50, 150]) setTimeout(focusZapperRoot, delay);
 
+    const TOUCH_TAP_SLOP = 10;
+    let touchGesture = null;
+
     const onMove = (event) => {
-      if (!picker.active || !event || !event.isTrusted || picker.candidateElement || shouldIgnoreTarget(event.target)) return;
+      if (!picker.active || !event || !event.isTrusted || event.pointerType === 'touch' || picker.candidateElement || shouldIgnoreTarget(event.target)) return;
       const point = getPointFromEvent(event);
       if (point) {
         picker.lastPointerX = point.x;
@@ -891,9 +901,54 @@
       selectCandidate(el, true);
     };
 
+    const onPointerDown = (event) => {
+      // Let touch gestures scroll natively; pick on touchend only if the finger stayed still.
+      if (event && event.pointerType === 'touch') return;
+      pickFromEvent(event);
+    };
+
+    const onTouchStart = (event) => {
+      if (!picker.active || !event || !event.isTrusted || shouldIgnoreTarget(event.target)) return;
+      if (picker.isScrolling || !event.touches || event.touches.length !== 1) {
+        touchGesture = { x: 0, y: 0, moved: true };
+        return;
+      }
+      touchGesture = { x: event.touches[0].clientX, y: event.touches[0].clientY, moved: false };
+    };
+
+    const onTouchMove = (event) => {
+      if (!touchGesture) return;
+      if (!event.touches || event.touches.length !== 1) {
+        touchGesture.moved = true;
+        return;
+      }
+      if (Math.hypot(event.touches[0].clientX - touchGesture.x, event.touches[0].clientY - touchGesture.y) > TOUCH_TAP_SLOP) {
+        touchGesture.moved = true;
+      }
+    };
+
+    const onTouchCancel = () => {
+      touchGesture = null;
+    };
+
+    const onTouchEnd = (event) => {
+      const gesture = touchGesture;
+      touchGesture = null;
+      if (!picker.active || !event || !event.isTrusted || shouldIgnoreTarget(event.target)) return;
+      if (!gesture || gesture.moved || picker.isScrolling || (event.touches && event.touches.length > 0)) return;
+      pickFromEvent(event);
+    };
+
     const swallowPageEvent = (event) => {
       if (!picker.active || picker.isScrolling || shouldIgnoreTarget(event && event.target)) return;
+      if (event && event.type === 'pointerup' && event.pointerType === 'touch' && (!touchGesture || touchGesture.moved)) return;
       interceptEvent(event);
+    };
+
+    // Hover must not reach the page: YouTube moves one shared preview player
+    // over whichever video is under the pointer, and it would be picked instead.
+    const swallowHover = (event) => {
+      if (picker.active && !shouldIgnoreTarget(event.target)) event.stopPropagation();
     };
 
     const onClick = (event) => {
@@ -922,6 +977,10 @@
       } else if (event.key === 'Enter' && picker.candidateElement) {
         interceptEvent(event);
         confirmHide({ temporary: event.shiftKey });
+      } else if (event.key === 'Enter' && !event.repeat && keyTarget?.tagName !== 'BUTTON') {
+        // Nothing is picked, so Return is Cancel. A held key or a focused panel button is not.
+        interceptEvent(event);
+        cancelSession();
       } else if ((event.ctrlKey || event.metaKey) && (event.key === 'z' || event.key === 'Z')) {
         interceptEvent(event);
         (event.shiftKey ? redoLastZap() : undoLastZap()).catch(() => {});
@@ -930,16 +989,25 @@
 
     const moveEvent = 'PointerEvent' in window ? 'pointermove' : 'mousemove';
     const downEvent = 'PointerEvent' in window ? 'pointerdown' : 'mousedown';
-    const touchOptions = { capture: true, passive: false };
-    const swallowEvents = ['mouseup', 'pointerup', 'dblclick', 'auxclick', 'touchend'];
+    const touchPassiveOptions = { capture: true, passive: true };
+    const touchActiveOptions = { capture: true, passive: false };
+    const swallowEvents = ['mouseup', 'pointerup', 'dblclick', 'auxclick'];
     if (downEvent !== 'mousedown') swallowEvents.unshift('mousedown');
 
     listen(document, moveEvent, onMove, true);
-    listen(document, downEvent, pickFromEvent, true);
+    listen(document, moveEvent, swallowHover, true);
+    for (const type of ['mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave',
+      ...(moveEvent === 'mousemove' ? [] : ['mousemove'])]) {
+      listen(window, type, swallowHover, true);
+    }
+    listen(document, downEvent, onPointerDown, true);
     listen(document, 'click', onClick, true);
-    listen(document, 'touchstart', pickFromEvent, touchOptions);
+    listen(document, 'touchstart', onTouchStart, touchPassiveOptions);
+    listen(document, 'touchmove', onTouchMove, touchPassiveOptions);
+    listen(document, 'touchcancel', onTouchCancel, touchPassiveOptions);
+    listen(document, 'touchend', onTouchEnd, touchActiveOptions);
     for (const type of swallowEvents) {
-      listen(document, type, swallowPageEvent, type === 'touchend' ? touchOptions : true);
+      listen(document, type, swallowPageEvent, true);
     }
     listen(document, 'keydown', onKeyDown, true);
     listen(window, 'keydown', onKeyDown, true);
@@ -949,8 +1017,10 @@
       if (!picker.active) return;
       picker.ui.reclampPanel?.();
       if (picker.candidateElement) {
-        if (!picker.candidateElement.isConnected) selectCandidate(null, true);
-        else setHighlightForElement(picker.candidateElement);
+        // Reddit takes posts out of the page while they are off screen and puts
+        // the same ones back, so a missing element stays picked.
+        setHighlightForElement(picker.candidateElement);
+        syncPanelState();
         return;
       }
       if (picker.lastPointerX >= 0 && picker.lastPointerY >= 0) {
@@ -964,6 +1034,7 @@
     const onScroll = () => {
       if (!picker.active) return;
       picker.isScrolling = true;
+      if (touchGesture) touchGesture.moved = true;
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(() => {
         picker.isScrolling = false;
@@ -982,6 +1053,7 @@
     }
     picker.cleanupFns.push(() => {
       clearTimeout(scrollTimer);
+      touchGesture = null;
       picker.isScrolling = false;
     });
     return true;

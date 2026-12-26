@@ -907,6 +907,11 @@ const loadBg = (opts = {}) => {
     const cDenied = await st.onMessage(combined, s7);
     check(`[${label}] popup relay allows combined site mutation only from popup`,
       cOk.ok && !cDenied.ok && st.nativeMessages.length === cBefore);
+    const fix = { ...req, message: { action: "setSiteFix", host: "example.com", undo: false } };
+    const fixOk = await st.onMessage(fix, popupSender);
+    const fixBefore = st.nativeMessages.length;
+    const fixDenied = await st.onMessage(fix, s7);
+    check(`[${label}] popup relay allows a site fix only from popup`, fixOk.ok && !fixDenied.ok && st.nativeMessages.length === fixBefore);
 
     for (const badSender of [undefined, {}, { origin: "https://example.com" }, { origin: "null", frameId: 0 }, { origin: "null", tab: { id: 7 } }, { url: "about:blank", origin: "null" }, s7, { url: "https://example.com/pages/popup/popup.html" }, { ...popupSender, tab: { id: 7 } }]) {
       const before = st.nativeMessages.filter((m) => m.action === "setSiteZapperDisabled").length;
@@ -1145,6 +1150,34 @@ for (const [label, filePath] of BACKGROUND_FILES) {
     regPublic?.allFrames === false && !warmBg.getRegistered().some((s) => s.id === "wblock-early-https-old.example")
       && !warmBg.getRegistered().some((s) => s.id === "wblock-early-https-private.example")
       && runWarm(false, "https://public.example/b") === 0 && runWarm(false, "https://public.example/a") === 1 && runWarm(true, "https://public.example/b") === 1);
+
+  // Generic scriptlets run in MAIN world without claiming warm-origin slots or writing localStorage
+  for (const [label, source] of [["source", canonicalSource], ["bundle", bundleSource]]) {
+    const warmArgs = [], mixedFiles = [];
+    const byUrl = {
+      "https://kept.example/": makeConfig([], 3, [], [["set-constant", "k", "1"]]),
+      "https://generic-only.example/": makeConfig([], 3, [], [["prevent-clipboard-write", "x"]], { generic_scriptlets: [0] }),
+      "https://mixed.example/": makeConfig([], 3, [], [["prevent-clipboard-write", "x"], ["set-constant", "y", "1"]], { generic_scriptlets: [0] }),
+    };
+    const genBg = loadBg({
+      source, nativeHandler: (m) => (byUrl[m.payload?.url] ? { payload: byUrl[m.payload.url] } : undefined),
+      executeScript: async (inj) => (inj.func && warmArgs.push(inj.args?.[2]), inj.files && mixedFiles.push(...inj.files), [{ result: "prevent-clipboard-write\nset-constant" }]),
+    });
+    await initTop(genBg, "https://kept.example/"); await initTop(genBg, "https://generic-only.example/"); await settle(20);
+    const regAfterGeneric = genBg.getRegistered().map((s) => s.id).filter((id) => id.startsWith("wblock-early-"));
+    await initTop(genBg, "https://mixed.example/"); await settle(20);
+    const regMixed = genBg.getRegistered().find((s) => s.id === "wblock-early-https-mixed.example");
+    await genBg.onMessage({ action: "wblock:injectScriptlets", scriptlets: [["prevent-clipboard-write", "x"]] }, topFrameSender("https://mixed.example/"));
+    await settle(20);
+    const regAfterRetry = genBg.getRegistered().find((s) => s.id === "wblock-early-https-mixed.example");
+    check(`[${label}] generic scriptlets skip warm registration and localStorage writes without evicting specific origins`,
+      JSON.stringify(regAfterGeneric) === '["wblock-early-https-kept.example"]' && warmArgs[1] === null
+        && mixedFiles.includes("scriptlets/prevent-clipboard-write.js")
+        && JSON.stringify(regMixed?.js) === '["early/warm-scriptlets.js","scriptlets/set-constant.js"]'
+        && warmArgs[2]?.calls?.length === 1 && warmArgs[2].calls[0][0] === "set-constant"
+        && JSON.stringify(regAfterRetry?.js) === '["early/warm-scriptlets.js","scriptlets/set-constant.js"]'
+        && warmArgs[3]?.calls?.length === 1 && warmArgs[3].calls[0][0] === "set-constant");
+  }
 
   // ANT-2026-NDJYJUBO & ANT-2026-B5LWG8A0: per-tab native turn limit & >8192 char URL uncached
   let floodHits = 0, limitedCount = 0;
